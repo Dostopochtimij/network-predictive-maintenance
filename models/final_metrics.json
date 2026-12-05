@@ -1,0 +1,53 @@
+{
+  "model_name": "lightgbm_hpo",
+  "metrics": {
+    "accuracy": 0.9853112613662859,
+    "precision": 0.7650273224043715,
+    "recall": 0.875,
+    "f1": 0.8163265306122449,
+    "fpr": 0.01041414386049891,
+    "confusion_matrix": [
+      [
+        4086,
+        43
+      ],
+      [
+        20,
+        140
+      ]
+    ],
+    "roc_auc": 0.9951940542504238,
+    "threshold": 0.08,
+    "model": "lightgbm_hpo",
+    "threshold_search": {
+      "accuracy": 0.9853112613662859,
+      "precision": 0.7650273224043715,
+      "recall": 0.875,
+      "f1": 0.8163265306122449,
+      "fpr": 0.01041414386049891,
+      "confusion_matrix": [
+        [
+          4086,
+          43
+        ],
+        [
+          20,
+          140
+        ]
+      ],
+      "roc_auc": 0.9951940542504238,
+      "threshold": 0.08
+    }
+  },
+  "versions": {
+    "python": "3.13.14",
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "3.1.2",
+      "sklearn": "1.9.1",
+      "joblib": "1.6.0",
+      "xgboost": "3.4.1",
+      "lightgbm": "4.7.0"
+    }
+  }
+}
