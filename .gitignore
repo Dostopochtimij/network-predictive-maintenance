@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment
+.env
+*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Data (keep samples, ignore large raw dumps if re-downloaded)
+data/raw/*.txt
+data/raw/*.zip
+data/processed/*
+!data/processed/.gitkeep
+!data/raw/.gitkeep
+!data/samples/
+!data/samples/**
+
+# Keep final deployable artifacts in git for submission demos
+models/*.pkl
+!models/.gitkeep
+!models/model_card.md
+!models/final_model.joblib
+!models/preprocessor.joblib
+!models/requirements-model.txt
+!models/final_metrics.json
+!models/experiment_results.json
+
+
+# Coverage / pytest
+.coverage
+htmlcov/
+.pytest_cache/
+coverage.xml
+
+# Logs
+*.log
+logs/
+
+# Docker volumes
+pgdata/
+redisdata/
