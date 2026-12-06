@@ -34,15 +34,12 @@ data/processed/*
 !data/samples/
 !data/samples/**
 
-# Keep final deployable artifacts in git for submission demos
+# Model artifacts: deployable files are kept in git for the submission demo
 models/*.pkl
-!models/.gitkeep
-!models/model_card.md
-!models/final_model.joblib
-!models/preprocessor.joblib
-!models/requirements-model.txt
-!models/final_metrics.json
-!models/experiment_results.json
+models/*.tmp
+
+# Generated HTML/assets of the report and presentation builds
+docs/_build/
 
 
 # Coverage / pytest
