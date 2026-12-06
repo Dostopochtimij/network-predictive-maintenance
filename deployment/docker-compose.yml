@@ -1,10 +1,38 @@
+# Predictive Maintenance stack.
+#   docker compose -f deployment/docker-compose.yml up -d postgres redis kafka api
+#   docker compose -f deployment/docker-compose.yml --profile pipeline run --rm etl
+#   docker compose -f deployment/docker-compose.yml --profile pipeline run --rm trainer
+#   docker compose -f deployment/docker-compose.yml --profile streaming up --scale consumer=2
+
+x-app: &app
+  build:
+    context: ..
+    dockerfile: deployment/Dockerfile
+  image: pdm-app:1.0.0
+  env_file:
+    - path: ../.env
+      required: false
+  environment: &app-env
+    DATABASE_URL: ""
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: ${POSTGRES_DB:-pdm}
+    POSTGRES_USER: ${POSTGRES_USER:-pdm}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pdm_secret}
+    REDIS_HOST: redis
+    REDIS_PORT: "6379"
+    KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  volumes:
+    - ../models:/app/models
+    - ../data:/app/data
+
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: pdm
-      POSTGRES_USER: pdm
-      POSTGRES_PASSWORD: pdm_secret
+      POSTGRES_DB: ${POSTGRES_DB:-pdm}
+      POSTGRES_USER: ${POSTGRES_USER:-pdm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pdm_secret}
     ports:
       - "5433:5432"
     volumes:
@@ -12,20 +40,25 @@ services:
       - ../sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ../sql/layers.sql:/docker-entrypoint-initdb.d/02_layers.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pdm -d pdm"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   kafka:
     image: apache/kafka:3.7.0
@@ -34,93 +67,87 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_NUM_PARTITIONS: 3
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list || exit 1"]
       interval: 10s
       timeout: 10s
       retries: 12
+    restart: unless-stopped
+
+  etl:
+    <<: *app
+    command: ["python", "-m", "src.etl_pipeline"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["pipeline"]
+
+  trainer:
+    <<: *app
+    command: ["python", "-m", "src.models.train"]
+    profiles: ["pipeline"]
+
+  materialize:
+    <<: *app
+    command: ["python", "scripts/materialize_online.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    profiles: ["pipeline"]
 
   api:
-    build:
-      context: ..
-      dockerfile: deployment/Dockerfile
+    <<: *app
     ports:
       - "8000:8000"
-    environment:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: pdm
-      POSTGRES_USER: pdm
-      POSTGRES_PASSWORD: pdm_secret
-      DATABASE_URL: postgresql+psycopg2://pdm:pdm_secret@postgres:5432/pdm
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      KAFKA_BOOTSTRAP_SERVERS: host.docker.internal:9092
-      MODEL_PATH: models/final_model.joblib
-      PREPROCESSOR_PATH: models/preprocessor.joblib
-    volumes:
-      - ../models:/app/models
-      - ../data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
+    restart: unless-stopped
 
   producer:
-    build:
-      context: ..
-      dockerfile: deployment/Dockerfile
-    command: ["python", "-m", "streaming.producer", "--limit", "100"]
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: host.docker.internal:9092
-      REDIS_HOST: redis
-      POSTGRES_HOST: postgres
-      DATABASE_URL: postgresql+psycopg2://pdm:pdm_secret@postgres:5432/pdm
-    volumes:
-      - ../data:/app/data
-      - ../models:/app/models
+    <<: *app
+    command: ["python", "-m", "streaming.producer", "--tail", "20", "--inject-invalid", "5"]
     depends_on:
+      postgres:
+        condition: service_healthy
       kafka:
         condition: service_healthy
     profiles: ["streaming"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
 
   consumer:
-    build:
-      context: ..
-      dockerfile: deployment/Dockerfile
-    command: ["python", "-m", "streaming.consumer", "--max-messages", "100"]
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: host.docker.internal:9092
-      REDIS_HOST: redis
-      KAFKA_GROUP_ID: pdm-feature-consumers
-    volumes:
-      - ../data:/app/data
+    <<: *app
+    command: ["python", "-m", "streaming.consumer", "--idle-timeout", "30"]
     depends_on:
-      kafka:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
     profiles: ["streaming"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
 
 volumes:
   pgdata:
+  redisdata:

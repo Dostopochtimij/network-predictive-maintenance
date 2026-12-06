@@ -1,0 +1,18 @@
+-r requirements.txt
+
+# Tests
+pytest==9.2.0
+pytest-cov==7.1.0
+httpx==0.29.0
+
+# Notebooks / EDA
+matplotlib==3.11.2
+seaborn==0.13.2
+ipykernel==7.4.0
+nbconvert==7.17.2
+nbclient==0.11.0
+
+# Report and presentation build (scripts/build_report.py, scripts/build_presentation.py)
+Markdown==3.11.4
+python-pptx==1.0.2
+pypdf==7.2.0
