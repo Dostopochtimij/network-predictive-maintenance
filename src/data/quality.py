@@ -1,56 +1,51 @@
 """Data quality checks along the five dimensions from the course (lesson 71).
 
-Batch: `profile_dataframe` scores a whole table. Streaming: `validate_reading` checks a
-single Kafka message; invalid messages are routed to the dead letter queue.
+Batch: `profile_dataframe` scores a telemetry table. Streaming: `validate_reading` checks the
+schema of a single Kafka message (violations are routed to the dead letter queue) and
+`repair_reading` nulls physically impossible values exactly like the batch cleaning.
 """
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import pandas as pd
 
-from src.data.columns import BASE_SENSORS
-
-# Physically plausible ranges for FD001 sensors (wide margins around observed min/max).
-SENSOR_RANGES: dict[str, tuple[float, float]] = {
-    "sensor_2": (600.0, 700.0),
-    "sensor_3": (1500.0, 1700.0),
-    "sensor_4": (1300.0, 1500.0),
-    "sensor_7": (500.0, 600.0),
-    "sensor_8": (2300.0, 2500.0),
-    "sensor_9": (8900.0, 9400.0),
-    "sensor_11": (45.0, 50.0),
-    "sensor_12": (500.0, 540.0),
-    "sensor_13": (2300.0, 2500.0),
-    "sensor_14": (8000.0, 8400.0),
-    "sensor_15": (8.0, 9.0),
-    "sensor_17": (380.0, 410.0),
-    "sensor_20": (36.0, 41.0),
-    "sensor_21": (21.0, 25.0),
-}
+from src.data.columns import METRIC_RANGES, METRICS, REQUIRED_METRICS, STRUCTURAL_METRICS
 
 
-def profile_dataframe(df: pd.DataFrame, key: tuple[str, str] = ("unit_id", "cycle")) -> dict[str, float]:
-    """Completeness, uniqueness, validity, consistency and timeliness as percentages."""
-    sensors = [c for c in BASE_SENSORS if c in df.columns]
-    total_cells = max(1, df[sensors].size)
-    completeness = 100.0 * (1 - df[sensors].isna().sum().sum() / total_cells)
+def profile_dataframe(df: pd.DataFrame, period_end: date | None = None) -> dict[str, float]:
+    """Completeness, uniqueness, validity, consistency and timeliness as percentages.
 
-    uniqueness = 100.0 * (1 - df.duplicated(subset=list(key)).sum() / max(1, len(df)))
+    - completeness: non-null share of metrics that are not structurally absent;
+    - uniqueness: share of unique (device_id, obs_date);
+    - validity: share of rows with all metrics inside physical ranges;
+    - consistency: share of day-to-day steps equal to one day within a device (no gaps);
+    - timeliness: share of devices that reported on the last day of the period (of the active ones).
+    """
+    metrics = [c for c in METRICS if c in df.columns]
+    measured = [c for c in metrics if c not in STRUCTURAL_METRICS]
+    total_cells = max(1, df[measured].size)
+    completeness = 100.0 * (1 - df[measured].isna().sum().sum() / total_cells)
+
+    uniqueness = 100.0 * (1 - df.duplicated(subset=["device_id", "obs_date"]).sum() / max(1, len(df)))
 
     in_range = pd.Series(True, index=df.index)
-    for col in sensors:
-        lo, hi = SENSOR_RANGES.get(col, (float("-inf"), float("inf")))
+    for col in metrics:
+        lo, hi = METRIC_RANGES[col]
         in_range &= df[col].between(lo, hi) | df[col].isna()
     validity = 100.0 * in_range.mean() if len(df) else 100.0
 
-    ordered = df.sort_values(list(key))
-    steps = ordered.groupby(key[0])[key[1]].diff().dropna()
+    dates = pd.to_datetime(df["obs_date"])
+    ordered = df.assign(_d=dates).drop_duplicates(["device_id", "_d"]).sort_values(["device_id", "_d"])
+    steps = ordered.groupby("device_id")["_d"].diff().dropna().dt.days
     consistency = 100.0 * (steps == 1).mean() if len(steps) else 100.0
 
-    starts = ordered.groupby(key[0])[key[1]].min()
-    timeliness = 100.0 * (starts == 1).mean() if len(starts) else 100.0
+    end = pd.Timestamp(period_end) if period_end else dates.max()
+    last_seen = ordered.groupby("device_id")["_d"].max()
+    active = last_seen[last_seen >= end - pd.Timedelta(days=7)]
+    timeliness = 100.0 * (active == end).mean() if len(active) else 100.0
 
     scores = {
         "completeness": round(float(completeness), 3),
@@ -64,23 +59,38 @@ def profile_dataframe(df: pd.DataFrame, key: tuple[str, str] = ("unit_id", "cycl
 
 
 def validate_reading(payload: dict[str, Any]) -> list[str]:
-    """Return a list of problems for one streaming message (empty list means valid)."""
+    """Schema problems of one streaming message (empty list means valid); such messages go to the DLQ."""
     errors = []
-    for field_name in ("unit_id", "cycle"):
-        value = payload.get(field_name)
-        if value is None:
-            errors.append(f"missing {field_name}")
-        elif not isinstance(value, (int, float)) or value <= 0:
-            errors.append(f"invalid {field_name}={value!r}")
-    for col in BASE_SENSORS:
+    device_id = payload.get("device_id")
+    if not isinstance(device_id, int) or isinstance(device_id, bool) or device_id <= 0:
+        errors.append(f"invalid device_id={device_id!r}")
+    try:
+        date.fromisoformat(str(payload.get("obs_date")))
+    except ValueError:
+        errors.append(f"invalid obs_date={payload.get('obs_date')!r}")
+    for col in METRICS:
         value = payload.get(col)
         if value is None:
-            errors.append(f"missing {col}")
+            if col in REQUIRED_METRICS:
+                errors.append(f"missing {col}")
             continue
-        if not isinstance(value, (int, float)):
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
             errors.append(f"non-numeric {col}")
-            continue
-        lo, hi = SENSOR_RANGES[col]
-        if not lo <= value <= hi:
-            errors.append(f"{col}={value} outside [{lo}, {hi}]")
     return errors
+
+
+def repair_reading(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Same rule as the batch cleaning: values outside the physical range (sensor glitch,
+    counter reset/overflow) become NULL and are imputed downstream. Returns the repaired copy
+    and the list of nulled metrics."""
+    out = dict(payload)
+    repaired = []
+    for col in METRICS:
+        value = out.get(col)
+        if value is None:
+            continue
+        lo, hi = METRIC_RANGES[col]
+        if not lo <= value <= hi:
+            out[col] = None
+            repaired.append(f"{col}={value}")
+    return out, repaired

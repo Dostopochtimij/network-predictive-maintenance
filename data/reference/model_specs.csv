@@ -1,0 +1,8 @@
+model,vendor,source_url,spec_temp_min_c,spec_temp_max_c,mtbf_hours,power_w,fanless,cable_diag,ddm,enrichment_source
+DES-3200-28,D-Link,https://www.dlink.ru/ru/products/1/1587.html,0,50,668867.0,13.6,True,True,True,scraped
+DES-1210-28/ME,D-Link,https://www.dlink.ru/ru/products/1/2505.html,-5,55,424757.0,15.5,True,True,True,scraped
+DES-1228/ME,D-Link,https://www.dlink.ru/ru/products/1/1281.html,0,40,701661.0,14.2,True,True,False,scraped
+DES-3052,D-Link,,0,40,,30.0,False,True,False,estimate_discontinued
+DES-1100-24,D-Link,,0,40,,10.0,True,True,False,estimate_discontinued
+T2600G-28TS,TP-Link,https://www.tp-link.com/en/business-networking/managed-switch/t2600g-28ts/,0,45,,15.33,True,True,True,scraped
+T2700G-28TQ,TP-Link,https://www.tp-link.com/en/business-networking/managed-switch/t2700g-28tq/,0,40,,63.0,False,True,False,scraped

@@ -1,0 +1,11 @@
+device_id,hostname,site_id,model,site_type,install_date,decommission_date,uplink_type,ring_member,has_ups,grounding_ok,outdoor_links,replaced_device_id
+1,sw-yug-001,1,DES-3052,basement,2014-09-04,,fiber,False,True,True,1,
+2,sw-zap-002,2,DES-1228/ME,attic,2016-08-24,,copper,False,True,True,3,
+3,sw-vos-003,3,DES-1228/ME,basement,2021-08-21,,fiber,False,False,True,0,
+4,sw-cen-004,4,DES-1210-28/ME,Stairwell ,2014-03-05,,copper,False,False,True,0,
+7,sw-yug-006,6,DES-1210-28/ME,Stairwell ,2014-02-23,2025-01-31,fiber,True,False,False,1,
+178,sw-cen-149,149,T2700G-28TQ,node_room,2018-01-07,2025-02-17,fiber,True,True,True,0,
+356,sw-vos-303,303,DES-1210-28/ME,stairwell,2013-01-21,2025-03-12,fiber,True,False,False,1,
+419,sw-sev-360,360,DES-3200-28,подъезд,2022-10-15,2025-04-04,fiber,False,True,True,2,
+475,sw-sev-405,405,des-1210-28/me,чердак,2020-09-21,2025-07-10,copper,False,False,False,1,
+492,sw-vos-418,418,T2700G-28TQ,node_room,2013-10-01,,fiber,True,True,True,0,
