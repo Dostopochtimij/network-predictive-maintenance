@@ -3,10 +3,13 @@
 At-least-once processing:
 - auto commit is off; the offset of a message is committed only after its features are
   written to the offline store (PostgreSQL) and the online store (Redis);
-- invalid messages (quality checks of lesson 71) go to the dead letter queue, then are committed;
+- schema violations and unknown switches go to the dead letter queue, then are committed;
+  physically impossible values (sensor glitch, counter reset) are nulled and imputed exactly
+  like in the batch cleaning;
 - on a storage error the offset is not committed: the consumer seeks back and retries with
-  exponential backoff; writes are idempotent (upsert by entity_id + cycle), so redelivery is safe;
-- optional real-time scoring: risk above the model threshold is published to the alerts topic.
+  exponential backoff; writes are idempotent (upsert by entity_id + event_date), so redelivery is safe;
+- real-time scoring: risk above the model threshold is published to the NOC alerts topic,
+  at most once per switch in ALERT_COOLDOWN_DAYS.
 
 Run several instances with the same group id to share the 3 partitions:
   python -m streaming.consumer --idle-timeout 30
@@ -18,17 +21,22 @@ import argparse
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable
 
 import pandas as pd
 
-from src.data.quality import validate_reading
+from src.data.columns import entity_id_for
+from src.data.features import suspected_subsystem
+from src.data.quality import repair_reading, validate_reading
+from src.feature_store.online import UnknownDeviceError
 from src.utils.config import settings
 
 logger = logging.getLogger("consumer")
 
 STATS_KEY = "pdm:stream:stats"
+ALERT_KEY = "pdm:alert:last:{}"
+ALERT_COOLDOWN_DAYS = 7
 
 
 class FeatureSink:
@@ -39,15 +47,16 @@ class FeatureSink:
         self.offline = offline
 
     def write(self, message: dict[str, Any]) -> tuple[dict[str, float], bool]:
-        entity_id, cycle = message["entity_id"], int(message["cycle"])
+        entity_id, obs_date = message["entity_id"], str(message["obs_date"])[:10]
         vector = self.online.push_reading(entity_id, message)
         duplicate = vector is None
         if duplicate:
+            # redelivery after a crash between Redis and PostgreSQL: rewrite the same vector
             record = self.online.get_record(entity_id)
-            if int(record.get("event_cycle", -1)) != cycle:
+            if record.get("event_date") != obs_date:
                 return {}, True
             vector = self.online.get_features(entity_id)
-        self.offline.upsert_features(entity_id, cycle, vector, source="stream")
+        self.offline.upsert_features(entity_id, obs_date, vector, source="stream")
         return vector, duplicate
 
 
@@ -71,7 +80,8 @@ class StreamProcessor:
         self.scorer = scorer
         self.stats_client = stats_client
         self.max_attempts = max_attempts
-        self.stats = {"processed": 0, "dlq": 0, "duplicates": 0, "alerts": 0, "retries": 0}
+        self.stats = {"processed": 0, "dlq": 0, "duplicates": 0, "repaired": 0, "alerts": 0, "alerts_suppressed": 0, "retries": 0}
+        self._last_alert: dict[str, str] = {}
 
     def _count(self, field: str) -> None:
         self.stats[field] += 1
@@ -98,6 +108,46 @@ class StreamProcessor:
         self._send(settings.kafka_dlq_topic, key, payload, {"error": errors[0][:200]})
         self._count("dlq")
 
+    def _cooldown_passed(self, entity_id: str, obs_date: str) -> bool:
+        last = self._last_alert.get(entity_id)
+        if last is None and self.stats_client is not None:
+            try:
+                last = self.stats_client.get(ALERT_KEY.format(entity_id))
+            except Exception:  # noqa: BLE001
+                last = None
+        return last is None or (date.fromisoformat(obs_date) - date.fromisoformat(last)).days >= ALERT_COOLDOWN_DAYS
+
+    def _remember_alert(self, entity_id: str, obs_date: str) -> None:
+        self._last_alert[entity_id] = obs_date
+        if self.stats_client is not None:
+            try:
+                self.stats_client.set(ALERT_KEY.format(entity_id), obs_date)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def score(self, message: dict[str, Any], vector: dict[str, float]) -> None:
+        risk = self.scorer(vector)
+        if risk < self.scorer.threshold:
+            return
+        entity_id, obs_date = message["entity_id"], str(message["obs_date"])[:10]
+        if not self._cooldown_passed(entity_id, obs_date):
+            self._count("alerts_suppressed")
+            return
+        alert = {
+            "entity_id": entity_id,
+            "device_id": int(message["device_id"]),
+            "obs_date": obs_date,
+            "failure_probability": round(risk, 4),
+            "threshold": self.scorer.threshold,
+            "suspected_subsystem": suspected_subsystem(vector),
+            "anomaly_count_7d": vector.get("anomaly_count_7d"),
+            "model": self.scorer.version,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._send(settings.kafka_alerts_topic, entity_id, alert)
+        self._remember_alert(entity_id, obs_date)
+        self._count("alerts")
+
     def handle(self, msg) -> bool:
         """Process one message. Returns True when the offset may be committed."""
         raw = msg.value() or b""
@@ -106,15 +156,26 @@ class StreamProcessor:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             self.to_dlq(msg, raw, [f"invalid json: {exc}"])
             return True
-        errors = validate_reading(message) + ([] if message.get("entity_id") else ["missing entity_id"])
+        if not isinstance(message, dict):
+            self.to_dlq(msg, raw, ["message is not a JSON object"])
+            return True
+        errors = validate_reading(message)
+        if not errors and message.get("entity_id") != entity_id_for(message["device_id"]):
+            errors.append(f"entity_id {message.get('entity_id')!r} does not match device_id {message['device_id']}")
         if errors:
             self.to_dlq(msg, raw, errors)
             return True
+        message, repaired = repair_reading(message)
+        if repaired:
+            self._count("repaired")
 
         for attempt in range(1, self.max_attempts + 1):
             try:
                 vector, duplicate = self.sink.write(message)
                 break
+            except UnknownDeviceError:
+                self.to_dlq(msg, raw, [f"unknown device {message['entity_id']}: not in the inventory"])
+                return True
             except Exception as exc:  # noqa: BLE001
                 if attempt == self.max_attempts:
                     logger.error("Storage write failed for %s after %s attempts: %s", message["entity_id"], attempt, exc)
@@ -125,18 +186,7 @@ class StreamProcessor:
         if duplicate:
             self._count("duplicates")
         elif vector and self.scorer is not None:
-            risk = self.scorer(vector)
-            if risk >= self.scorer.threshold:
-                alert = {
-                    "entity_id": message["entity_id"],
-                    "cycle": int(message["cycle"]),
-                    "failure_probability": round(risk, 4),
-                    "threshold": self.scorer.threshold,
-                    "model": self.scorer.version,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                }
-                self._send(settings.kafka_alerts_topic, message["entity_id"], alert)
-                self._count("alerts")
+            self.score(message, vector)
         self._count("processed")
         return True
 
@@ -223,7 +273,7 @@ def run_consumer(max_messages: int | None = None, idle_timeout: float | None = 3
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(description="PdM Kafka consumer (feature materialization)")
+    parser = argparse.ArgumentParser(description="Switch telemetry Kafka consumer (feature materialization + NOC alerts)")
     parser.add_argument("--max-messages", type=int, default=None)
     parser.add_argument("--idle-timeout", type=float, default=30.0, help="stop after N seconds without messages (0 = run forever)")
     parser.add_argument("--no-score", action="store_true")

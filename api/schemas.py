@@ -2,54 +2,65 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
-from src.data.columns import BASE_SENSORS, FEATURE_COLUMNS, feature_description
-from src.data.quality import SENSOR_RANGES
-
-ENTITY_PATTERN = r"^[A-Z0-9_]+:\d+$"
+from src.data.columns import (
+    ENTITY_PATTERN,
+    FEATURE_COLUMNS,
+    METRIC_RANGES,
+    METRICS,
+    REQUIRED_METRICS,
+    STATIC_FEATURES,
+    entity_id_for,
+    feature_description,
+)
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-
-def _sensor_field(name: str):
-    lo, hi = SENSOR_RANGES[name]
-    return (float, Field(..., ge=lo, le=hi, description=feature_description(name)))
+BINARY_FEATURES = {f for f in STATIC_FEATURES if f not in ("age_years", "outdoor_links")} | {"fanless", "thunder_3d"}
 
 
 def _feature_fields() -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for name in FEATURE_COLUMNS:
-        if name in SENSOR_RANGES:
-            fields[name] = _sensor_field(name)
-        elif "_roll_std_" in name:
-            fields[name] = (float, Field(..., ge=0, description=feature_description(name)))
+        if name in METRIC_RANGES:
+            lo, hi = METRIC_RANGES[name]
+            fields[name] = (float, Field(..., ge=lo, le=hi, description=feature_description(name)))
+        elif name in BINARY_FEATURES:
+            fields[name] = (float, Field(..., ge=0, le=1, description=feature_description(name)))
         else:
             fields[name] = (float, Field(..., description=feature_description(name)))
     return fields
 
 
+def _metric_fields() -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for name in METRICS:
+        lo, hi = METRIC_RANGES[name]
+        if name in REQUIRED_METRICS:
+            fields[name] = (float, Field(..., ge=lo, le=hi, description=feature_description(name)))
+        else:
+            fields[name] = (float | None, Field(None, ge=lo, le=hi, description=feature_description(name)))
+    return fields
+
+
 FeatureVector = create_model("FeatureVector", __config__=_STRICT, **_feature_fields())
 
-SensorValues = create_model(
-    "SensorValues",
-    __config__=ConfigDict(extra="ignore", allow_inf_nan=False),
-    **{name: _sensor_field(name) for name in BASE_SENSORS},
-)
+MetricValues = create_model("MetricValues", __config__=ConfigDict(extra="forbid", allow_inf_nan=False), **_metric_fields())
 
 
-class SensorReading(SensorValues):  # type: ignore[misc, valid-type]
-    """One raw telemetry message; extra sensors (constant in FD001) are accepted and ignored."""
+class SwitchReading(MetricValues):  # type: ignore[misc, valid-type]
+    """One daily SNMP/syslog reading of a switch; metrics may be null (no sensor, SNMP timeout)."""
 
-    dataset: str = Field("FD001_OPS", pattern=r"^[A-Z0-9_]+$")
-    unit_id: int = Field(..., gt=0)
-    cycle: int = Field(..., gt=0, le=10_000)
+    device_id: int = Field(..., gt=0, le=9999, examples=[17])
+    obs_date: date = Field(..., examples=["2026-01-15"])
+    firmware: str | None = Field(None, max_length=32)
 
     @property
     def entity_id(self) -> str:
-        return f"{self.dataset}:{self.unit_id}"
+        return entity_id_for(self.device_id)
 
 
 class PredictRequest(BaseModel):
@@ -57,7 +68,7 @@ class PredictRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    entity_id: str | None = Field(None, pattern=ENTITY_PATTERN, examples=["FD001_OPS:34"])
+    entity_id: str | None = Field(None, pattern=ENTITY_PATTERN, examples=["SW-0017"])
     features: FeatureVector | None = None  # type: ignore[valid-type]
 
     @model_validator(mode="after")
@@ -74,16 +85,18 @@ class BatchPredictRequest(BaseModel):
 
 
 RiskLevel = Literal["low", "medium", "high"]
+Subsystem = Literal["power", "thermal", "ports", "optics"]
 
 
 class PredictResponse(BaseModel):
     entity_id: str | None
-    event_cycle: int | None = None
+    event_date: str | None = None
     failure_probability: float
     will_fail_within_horizon: bool
     risk_level: RiskLevel
+    suspected_subsystem: Subsystem
     threshold: float
-    horizon_cycles: int
+    horizon_days: int
     model_version: str
     latency_ms: float
 
@@ -93,9 +106,17 @@ class BatchPredictResponse(BaseModel):
     latency_ms: float
 
 
+class TopRiskResponse(BaseModel):
+    devices: int
+    above_threshold: int
+    stale: int = Field(description="switches without telemetry for more than max_age_days: silent, likely failed or replaced")
+    items: list[PredictResponse]
+    latency_ms: float
+
+
 class FeaturesResponse(BaseModel):
     entity_id: str
-    event_cycle: int | None
+    event_date: str | None
     updated_at: str | None
     features: dict[str, float]
 
@@ -111,7 +132,7 @@ class ModelInfoResponse(BaseModel):
     model_name: str
     model_version: str
     threshold: float
-    horizon_cycles: int
+    horizon_days: int
     trained_at: str | None
     n_features: int
     feature_columns: list[str]

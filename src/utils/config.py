@@ -28,10 +28,10 @@ class Settings(BaseSettings):
     redis_db: int = 0
 
     kafka_bootstrap_servers: str = "localhost:9092"
-    kafka_topic: str = "sensor.readings"
+    kafka_topic: str = "switch.telemetry"
     kafka_group_id: str = "pdm-feature-consumers"
-    kafka_dlq_topic: str = "sensor.readings.dlq"
-    kafka_alerts_topic: str = "maintenance.alerts"
+    kafka_dlq_topic: str = "switch.telemetry.dlq"
+    kafka_alerts_topic: str = "noc.alerts"
     kafka_partitions: int = 3
 
     model_path: str = "models/final_model.joblib"

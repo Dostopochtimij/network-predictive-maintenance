@@ -1,12 +1,14 @@
-"""Kafka producer: replays sensor readings from the RAW layer in PostgreSQL as a live telemetry feed.
+"""Kafka producer: replays switch telemetry from the RAW layer in PostgreSQL as a live SNMP feed.
 
-- source: raw.sensor_readings of the operating fleet (test_FD001, engines still in service),
-  ordered by cycle (the whole fleet advances cycle by cycle, like real-time telemetry);
-- routing: key = entity_id, explicit partition = crc32(entity_id) % partitions (per-engine ordering);
+- source: raw.switch_telemetry of January 2026 (dataset OPS, the latest batch) exactly as the
+  poller wrote it: duplicates, SNMP gaps and sensor glitches included; the fleet advances day
+  by day like real-time telemetry;
+- routing: key = entity_id (SW-0001), explicit partition = crc32(entity_id) % partitions
+  (per-switch ordering);
 - reliability: acks=all + idempotence, async send with delivery callbacks, application-level
   retries with exponential backoff, undeliverable messages saved to a local journal.
 
-Run: python -m streaming.producer [--tail 20] [--units 1 2 3] [--inject-invalid 5] [--rate 200]
+Run: python -m streaming.producer [--days 14] [--devices 5 17] [--inject-invalid 5] [--rate 200]
 """
 
 from __future__ import annotations
@@ -22,73 +24,77 @@ from typing import Any, Iterable
 import pandas as pd
 from sqlalchemy import text
 
-from src.data.columns import RAW_COLUMNS
+from src.data.columns import METRICS, entity_id_for
 from src.utils.config import PROJECT_ROOT, settings
 from streaming.topics import ensure_topics, route_partition
 
 logger = logging.getLogger("producer")
 
-SCHEMA_VERSION = "1"
-OPS_DATASET = "FD001_OPS"
+SCHEMA_VERSION = "2"
+OPS_DATASET = "OPS"
+SOURCE_TABLE = "raw.switch_telemetry"
 FAILED_JOURNAL = PROJECT_ROOT / "data" / "processed" / "producer_failed.jsonl"
 
 
 def load_readings_from_db(
     engine=None,
     dataset: str = OPS_DATASET,
+    days: int | None = None,
+    devices: Iterable[int] | None = None,
     limit: int | None = None,
-    units: Iterable[int] | None = None,
-    tail: int | None = None,
 ) -> pd.DataFrame:
-    """Readings of the latest RAW batch of `dataset`; `tail` keeps the last N cycles of every engine."""
+    """Readings of the latest RAW batch of `dataset`; `days` keeps the first N days of the period."""
     from src.utils.db import get_engine
 
     engine = engine or get_engine()
-    cols = ", ".join(f"r.{c}" for c in RAW_COLUMNS)
+    cols = ", ".join(f"r.{c}" for c in ["id", "device_id", "obs_date", "firmware", *METRICS])
     query = f"""
-        WITH src AS (
-            SELECT r.dataset, {cols}, MAX(r.cycle) OVER (PARTITION BY r.unit_id) AS last_cycle
-            FROM raw.sensor_readings r
-            WHERE r.dataset = :dataset
-              AND r.batch_id = (SELECT MAX(batch_id) FROM raw.sensor_readings WHERE dataset = :dataset)
-              {"AND r.unit_id = ANY(:units)" if units else ""}
-        )
-        SELECT * FROM src
-        {"WHERE cycle > last_cycle - :tail" if tail else ""}
-        ORDER BY cycle, unit_id
+        SELECT {cols}
+        FROM {SOURCE_TABLE} r
+        WHERE r.dataset = :dataset
+          AND r.batch_id = (SELECT MAX(batch_id) FROM {SOURCE_TABLE} WHERE dataset = :dataset)
+          {"AND r.obs_date < (SELECT MIN(obs_date) FROM " + SOURCE_TABLE + " WHERE dataset = :dataset) + :days" if days else ""}
+          {"AND r.device_id = ANY(:devices)" if devices else ""}
+        ORDER BY r.obs_date, r.device_id, r.id
         {"LIMIT :limit" if limit else ""}
     """
     params: dict[str, Any] = {"dataset": dataset}
-    if units:
-        params["units"] = list(units)
-    if tail:
-        params["tail"] = tail
+    if days:
+        params["days"] = days
+    if devices:
+        params["devices"] = list(devices)
     if limit:
         params["limit"] = limit
-    return pd.read_sql(text(query), engine, params=params).drop(columns="last_cycle")
+    return pd.read_sql(text(query), engine, params=params)
 
 
 def to_message(row: dict[str, Any]) -> dict[str, Any]:
-    dataset = row.get("dataset", "FD001")
-    entity_id = f"{dataset}:{int(row['unit_id'])}"
-    msg = {k: (int(v) if k in ("unit_id", "cycle") else float(v)) for k, v in row.items() if k in RAW_COLUMNS and pd.notna(v)}
+    device_id = int(row["device_id"])
+    obs_date = str(row["obs_date"])[:10]
+    msg: dict[str, Any] = {m: float(row[m]) for m in METRICS if m in row and pd.notna(row[m])}
+    entity_id = entity_id_for(device_id)
     msg.update(
+        device_id=device_id,
+        obs_date=obs_date,
+        firmware=row.get("firmware"),
         entity_id=entity_id,
-        dataset=dataset,
-        event_id=f"{entity_id}:{int(row['cycle'])}",
+        event_id=f"{entity_id}:{obs_date}:{int(row.get('id', 0))}",
         produced_at=datetime.now(timezone.utc).isoformat(),
     )
     return msg
 
 
 def corrupt(message: dict[str, Any], rng: random.Random) -> dict[str, Any]:
-    """Data quality incidents for the DLQ demo: sensor dropout or physically impossible value."""
+    """Schema incidents for the DLQ demo: lost poller metric, broken date or a text value."""
     bad = dict(message)
-    if rng.random() < 0.5:
-        bad.pop("sensor_11", None)
+    kind = rng.choice(["missing_poll", "bad_date", "text_value"])
+    if kind == "missing_poll":
+        bad.pop("poll_success_pct", None)
+    elif kind == "bad_date":
+        bad["obs_date"] = "31.01.2026"
     else:
-        bad["sensor_2"] = -999.0
-    bad["event_id"] += ":corrupted"
+        bad["cpu_avg_pct"] = "n/a"
+    bad["event_id"] += f":corrupted:{kind}"
     return bad
 
 
@@ -136,7 +142,7 @@ class ReliableProducer:
                     key=key.encode("utf-8"),
                     value=json.dumps(message).encode("utf-8"),
                     partition=route_partition(key),
-                    headers={"schema_version": SCHEMA_VERSION, "source": "raw.sensor_readings"},
+                    headers={"schema_version": SCHEMA_VERSION, "source": SOURCE_TABLE},
                     on_delivery=self._callback(message, attempt),
                 )
                 break
@@ -183,17 +189,17 @@ def publish(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(description="Replay RAW sensor readings from PostgreSQL to Kafka")
+    parser = argparse.ArgumentParser(description="Replay RAW switch telemetry from PostgreSQL to Kafka")
     parser.add_argument("--dataset", default=OPS_DATASET)
-    parser.add_argument("--tail", type=int, default=20, help="last N cycles of every engine (0 = full history)")
+    parser.add_argument("--days", type=int, default=0, help="first N days of the period (0 = the whole month)")
+    parser.add_argument("--devices", type=int, nargs="*")
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--units", type=int, nargs="*")
     parser.add_argument("--inject-invalid", type=int, default=5, help="number of corrupted messages for the DLQ demo")
     parser.add_argument("--rate", type=float, default=None, help="messages per second (default: as fast as possible)")
     args = parser.parse_args()
 
     ensure_topics()
-    readings = load_readings_from_db(dataset=args.dataset, limit=args.limit, units=args.units, tail=args.tail or None)
+    readings = load_readings_from_db(dataset=args.dataset, days=args.days or None, devices=args.devices, limit=args.limit)
     publish(readings, inject_invalid=args.inject_invalid, rate=args.rate)
 
 

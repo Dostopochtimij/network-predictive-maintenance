@@ -17,7 +17,7 @@ TOPICS = {
 
 
 def route_partition(entity_id: str, partitions: int | None = None) -> int:
-    """Stable engine -> partition mapping: all readings of one engine keep their order."""
+    """Stable switch -> partition mapping: all readings of one switch keep their order."""
     return zlib.crc32(entity_id.encode("utf-8")) % (partitions or settings.kafka_partitions)
 
 

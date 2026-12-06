@@ -1,14 +1,16 @@
-# Predictive Maintenance stack.
-#   docker compose -f deployment/docker-compose.yml up -d postgres redis kafka api
+# Switch fleet predictive maintenance stack (D-Link DES / TP-Link T-series).
+#   docker compose -f deployment/docker-compose.yml up -d postgres redis kafka
 #   docker compose -f deployment/docker-compose.yml --profile pipeline run --rm etl
 #   docker compose -f deployment/docker-compose.yml --profile pipeline run --rm trainer
+#   docker compose -f deployment/docker-compose.yml --profile pipeline run --rm materialize
+#   docker compose -f deployment/docker-compose.yml up -d api
 #   docker compose -f deployment/docker-compose.yml --profile streaming up --scale consumer=2
 
 x-app: &app
   build:
     context: ..
     dockerfile: deployment/Dockerfile
-  image: pdm-app:1.0.0
+  image: pdm-app:3.0.0
   env_file:
     - path: ../.env
       required: false
@@ -128,7 +130,7 @@ services:
 
   producer:
     <<: *app
-    command: ["python", "-m", "streaming.producer", "--tail", "20", "--inject-invalid", "5"]
+    command: ["python", "-m", "streaming.producer", "--days", "7", "--inject-invalid", "5"]
     depends_on:
       postgres:
         condition: service_healthy
