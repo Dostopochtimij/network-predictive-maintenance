@@ -1,19 +1,21 @@
 {
-  "model_name": "logistic_regression_hpo",
-  "model_version": "2.0.0",
-  "trained_at": "2026-12-06T11:17:12.323924+00:00",
-  "threshold": 0.135,
+  "model_name": "random_forest_hpo",
+  "model_version": "3.0.0",
+  "trained_at": "2026-12-06T14:33:48.598442+00:00",
+  "threshold": 0.0011242602337381798,
   "split": {
-    "train_units": 80,
-    "test_units": 20,
-    "train_rows": 16342,
-    "test_rows": 4289,
-    "test_positive_rate": 0.0373047330380042
+    "train_devices": 468,
+    "test_devices": 116,
+    "train_rows": 142659,
+    "test_rows": 34708,
+    "train_positive_rows": 583,
+    "test_positive_rows": 131,
+    "test_positive_rate": 0.0037743459721101763
   },
   "hpo": {
     "method": "RandomizedSearchCV",
     "n_iter": 10,
-    "cv": "GroupKFold(5) by unit_id",
+    "cv": "GroupKFold(5) by device_id",
     "scoring": "average_precision"
   },
   "business_targets": {
@@ -22,537 +24,632 @@
     "latency_p95_ms_max": 50
   },
   "test_metrics": {
-    "accuracy": 0.9776171601771975,
-    "precision": 0.6311475409836066,
-    "recall": 0.9625,
-    "f1": 0.7623762376237624,
-    "fpr": 0.021797045289416325,
-    "cost_per_1000": 34.97318722312893,
+    "accuracy": 0.9036533364065922,
+    "precision": 0.036095870632399656,
+    "recall": 0.9541984732824428,
+    "f1": 0.06956037840845854,
+    "fpr": 0.09653816120542558,
+    "cost_per_1000": 97.90250086435404,
     "confusion_matrix": [
       [
-        4039,
-        90
+        31239,
+        3338
       ],
       [
         6,
-        154
+        125
       ]
     ],
-    "roc_auc": 0.9961098328893194,
-    "pr_auc": 0.91390293072812,
-    "brier": 0.009494725117513323
+    "roc_auc": 0.9785536738779936,
+    "pr_auc": 0.6524760595299812,
+    "brier": 0.0021144833867934973
   },
   "meets_business_targets": true,
   "bootstrap_ci_95": {
     "recall": {
-      "estimate": 0.9625,
-      "ci_low": 0.9375,
-      "ci_high": 0.9875
+      "estimate": 0.9541984732824428,
+      "ci_low": 0.8803393213572854,
+      "ci_high": 1.0
     },
     "fpr": {
-      "estimate": 0.021797045289416325,
-      "ci_low": 0.012680749716250689,
-      "ci_high": 0.031796363103995307
+      "estimate": 0.09653816120542558,
+      "ci_low": 0.07499417017747004,
+      "ci_high": 0.11656065181837838
     },
     "f1": {
-      "estimate": 0.7623762376237624,
-      "ci_low": 0.6860859263320735,
-      "ci_high": 0.8432643126997966
+      "estimate": 0.06956037840845854,
+      "ci_low": 0.04246740908330619,
+      "ci_high": 0.10198369468759295
     },
     "pr_auc": {
-      "estimate": 0.91390293072812,
-      "ci_low": 0.8878559216783545,
-      "ci_high": 0.9444387149942282
+      "estimate": 0.6524760595299812,
+      "ci_low": 0.5504043162864362,
+      "ci_high": 0.7645984017576555
     }
   },
   "permutation_importance": [
     {
-      "feature": "speed_health_index",
-      "importance": 0.0352522283605726,
-      "std": 0.00827186739960295
+      "feature": "port_flaps_7d_log",
+      "importance": 0.12532677227675715,
+      "std": 0.0021457989719402986
     },
     {
-      "feature": "sensor_9",
-      "importance": 0.032312680637851844,
-      "std": 0.0061837281512638785
+      "feature": "poll_success_pct",
+      "importance": 0.08962185008482652,
+      "std": 0.002548245493988328
     },
     {
-      "feature": "sensor_7_roll_mean_5",
-      "importance": 0.02736505948217436,
-      "std": 0.007003877168894215
+      "feature": "poll_loss_7d",
+      "importance": 0.05690244544722671,
+      "std": 0.0028632847798242666
     },
     {
-      "feature": "sensor_11_roll_mean_5",
-      "importance": 0.01623888343898907,
-      "std": 0.005897064996230977
+      "feature": "power_health_index",
+      "importance": 0.047299154166616786,
+      "std": 0.0009919979363407947
     },
     {
-      "feature": "sensor_4_roll_mean_5",
-      "importance": 0.01569992521364738,
-      "std": 0.0057146230632474405
+      "feature": "ports_health_index",
+      "importance": 0.03180523724360411,
+      "std": 0.0015173345448267262
     },
     {
-      "feature": "sensor_15_roll_mean_5",
-      "importance": 0.01506755645017579,
-      "std": 0.005965538916227137
+      "feature": "uplink_flaps_7d",
+      "importance": 0.022391610943513163,
+      "std": 0.0017745604142600838
     },
     {
-      "feature": "sensor_4",
-      "importance": 0.012444047398079649,
-      "std": 0.006118601280481812
+      "feature": "temp_margin_c",
+      "importance": 0.020125930536896774,
+      "std": 0.00215381016971753
     },
     {
-      "feature": "sensor_11",
-      "importance": 0.012093653599551923,
-      "std": 0.0045600382285596016
+      "feature": "storm_events_7d_log",
+      "importance": 0.01956848859313267,
+      "std": 0.0016913064036853406
     },
     {
-      "feature": "sensor_12_roll_mean_5",
-      "importance": 0.010177353227105312,
-      "std": 0.004243364359503639
+      "feature": "crc_errors_7d_log",
+      "importance": 0.015804477707136,
+      "std": 0.0022279268371766807
     },
     {
-      "feature": "sensor_8",
-      "importance": 0.009450675325116942,
-      "std": 0.0032173825320349495
+      "feature": "cpu_max_7d",
+      "importance": 0.01456663525314592,
+      "std": 0.001409282615863871
     },
     {
-      "feature": "sensor_17_roll_mean_5",
-      "importance": 0.007366753780420865,
-      "std": 0.003399027366818342
+      "feature": "optics_health_index",
+      "importance": 0.011442761337120567,
+      "std": 0.0018458173196741429
     },
     {
-      "feature": "sensor_3_roll_mean_5",
-      "importance": 0.007332775377272815,
-      "std": 0.001906472628795003
-    },
-    {
-      "feature": "sensor_2_roll_mean_5",
-      "importance": 0.006973299226397467,
-      "std": 0.0027025070770975803
-    },
-    {
-      "feature": "sensor_13",
-      "importance": 0.006274739504805238,
-      "std": 0.003716585891288903
+      "feature": "stp_changes_7d",
+      "importance": 0.011369984455225768,
+      "std": 0.0001758086061649034
     },
     {
       "feature": "thermal_health_index",
-      "importance": 0.005112938675364176,
-      "std": 0.0019401394631689396
+      "importance": 0.008799394873247612,
+      "std": 0.0022034861221379735
     },
     {
-      "feature": "pressure_health_index",
-      "importance": 0.003607333833774584,
-      "std": 0.003305549971288407
+      "feature": "cpu_avg_pct",
+      "importance": 0.008505679730437764,
+      "std": 0.0020628532844179886
     },
     {
-      "feature": "sensor_7",
-      "importance": 0.0025021358385440397,
-      "std": 0.0027478277979244257
+      "feature": "anomaly_count_7d",
+      "importance": 0.004046806083420851,
+      "std": 0.000596629584318278
     },
     {
-      "feature": "sensor_4_delta",
-      "importance": 0.0024863585281102328,
-      "std": 0.0016134516600351423
+      "feature": "age_years",
+      "importance": 0.003921458173760573,
+      "std": 0.0022401456662198135
     },
     {
-      "feature": "sensor_11_delta",
-      "importance": 0.0019176179832923524,
-      "std": 0.0014567821943719313
+      "feature": "temp_trend_7d",
+      "importance": 0.0036803084677486052,
+      "std": 0.0014736464167724535
     },
     {
-      "feature": "sensor_20",
-      "importance": 0.0015510361644771819,
-      "std": 0.00312059539879715
+      "feature": "cable_fault_days_7d",
+      "importance": 0.002551028634961083,
+      "std": 0.0004827206780282546
     },
     {
-      "feature": "sensor_2",
-      "importance": 0.0015026443701490865,
-      "std": 0.0011380077537950048
+      "feature": "anomaly_count",
+      "importance": 0.002541241144391293,
+      "std": 0.0007164210835745389
     },
     {
-      "feature": "sensor_11_roll_std_5",
-      "importance": 0.0013821232951926276,
-      "std": 0.0013029345016122896
+      "feature": "site_attic",
+      "importance": 0.0018635896252987782,
+      "std": 0.0006225785705198335
     },
     {
-      "feature": "sensor_4_roll_std_5",
-      "importance": 0.0005665384662038697,
-      "std": 0.0003871771220380153
+      "feature": "thunder_days_30d",
+      "importance": 0.0016684723259705382,
+      "std": 0.00020814582550792547
     },
     {
-      "feature": "sensor_2_delta",
-      "importance": 0.00041550535730523476,
-      "std": 0.0010979374118507365
+      "feature": "thunder_3d",
+      "importance": 0.0014247155192901539,
+      "std": 0.00015148033763196468
     },
     {
-      "feature": "flow_health_index",
-      "importance": 0.0004015884884312149,
-      "std": 0.001737635781103284
+      "feature": "tx_drop_30d",
+      "importance": 0.0013661645759267093,
+      "std": 0.0005210803207974708
     },
     {
-      "feature": "sensor_2_roll_std_5",
-      "importance": 0.000268717029103871,
-      "std": 0.0006839477140357115
+      "feature": "rx_available",
+      "importance": 0.0013450613653328114,
+      "std": 0.0002506340119727538
     },
     {
-      "feature": "sensor_12",
-      "importance": 0.0002377136366587429,
-      "std": 0.0013438436709828148
+      "feature": "has_ups",
+      "importance": 0.00045105574122583647,
+      "std": 0.0001354933172931784
     },
     {
-      "feature": "sensor_21",
-      "importance": 0.00015567775485849644,
-      "std": 0.0013519413041134052
+      "feature": "temp_available",
+      "importance": 0.00028621462833862133,
+      "std": 0.0002619326672459195
     },
     {
-      "feature": "sensor_15_delta",
-      "importance": -7.552251543865295e-05,
-      "std": 0.0006694900709565691
+      "feature": "uplink_fiber",
+      "importance": 0.00025238450637596885,
+      "std": 0.00021756694042351704
     },
     {
-      "feature": "sensor_15",
-      "importance": -0.00012006488215345889,
-      "std": 0.0013985836768382989
+      "feature": "site_basement",
+      "importance": 0.00020062590523028945,
+      "std": 0.00015266455233606792
     },
     {
-      "feature": "sensor_3",
-      "importance": -0.00018139386731856887,
-      "std": 0.00010538237676796667
+      "feature": "reboots_7d",
+      "importance": 0.0001339534073732107,
+      "std": 0.00019993794814841343
     },
     {
-      "feature": "sensor_17",
-      "importance": -0.00028552672042023717,
-      "std": 0.00012222250599507048
+      "feature": "no_grounding",
+      "importance": 0.00011454491081304141,
+      "std": 0.001056019583488231
+    },
+    {
+      "feature": "uplink_util_avg_pct",
+      "importance": -5.369580940479679e-05,
+      "std": 0.0009386974264161966
+    },
+    {
+      "feature": "sfp_rx_dbm",
+      "importance": -0.00022979866138015393,
+      "std": 0.0004880035355939465
+    },
+    {
+      "feature": "rx_trend_7d",
+      "importance": -0.00025919858660754523,
+      "std": 0.0001793624027079073
+    },
+    {
+      "feature": "ring_member",
+      "importance": -0.000266266640240298,
+      "std": 0.00033688429845784413
+    },
+    {
+      "feature": "fanless",
+      "importance": -0.0002812609100204533,
+      "std": 0.00042803109241417776
+    },
+    {
+      "feature": "outdoor_links",
+      "importance": -0.00041120431085297506,
+      "std": 0.0008722423422604132
+    },
+    {
+      "feature": "rx_drop_30d",
+      "importance": -0.0004500638300581006,
+      "std": 0.0005074571684450353
+    },
+    {
+      "feature": "site_node_room",
+      "importance": -0.0005747827485740765,
+      "std": 0.0001727088177766816
+    },
+    {
+      "feature": "outdoor_temp_max_c",
+      "importance": -0.0005822241947821549,
+      "std": 0.0005405682364384739
+    },
+    {
+      "feature": "temp_max_7d",
+      "importance": -0.0006534198662397905,
+      "std": 0.0020432424303568806
+    },
+    {
+      "feature": "uptime_days_log",
+      "importance": -0.0030662844467525875,
+      "std": 0.0021935164927228985
     }
   ],
   "error_analysis": {
     "false_negatives": 6,
-    "fn_by_rul": {
-      "7": 6
+    "fn_by_days_to_failure": {
+      "4": 1,
+      "5": 1,
+      "6": 1,
+      "7": 3
     },
-    "false_positives": 90,
-    "fp_by_rul_bucket": {
-      "8-10": 31,
-      "11-15": 32,
-      "16-30": 27,
-      ">30": 0
+    "false_positives": 3338,
+    "fp_by_days_to_failure": {
+      "no failure": 2897,
+      ">30": 206,
+      "15-30": 138,
+      "8-14": 97
     },
-    "fp_early_warning_share": 0.7,
-    "units_total": 20,
-    "units_detected_share": 1.0,
-    "median_first_alert_rul": 8.5,
-    "units_with_far_false_alarms": 0,
-    "per_unit": [
+    "fp_early_warning_share": 0.07040143798681846,
+    "failures_total": 19,
+    "failures_detected_share": 1.0,
+    "median_first_alert_lead_days": 25.0,
+    "by_failure_mode": {
+      "optics": {
+        "failures": 2,
+        "detected": 2
+      },
+      "port_surge": {
+        "failures": 5,
+        "detected": 5
+      },
+      "psu": {
+        "failures": 4,
+        "detected": 4
+      },
+      "thermal": {
+        "failures": 8,
+        "detected": 8
+      }
+    },
+    "devices_with_false_alarms": 106,
+    "devices_total": 116,
+    "events": [
       {
-        "unit_id": 2,
+        "device_id": 5,
+        "failure_date": "2025-07-18",
         "detected_within_horizon": true,
-        "first_alert_rul": 16,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "psu"
       },
       {
-        "unit_id": 10,
+        "device_id": 15,
+        "failure_date": "2025-06-09",
         "detected_within_horizon": true,
-        "first_alert_rul": 8,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "psu"
       },
       {
-        "unit_id": 11,
+        "device_id": 108,
+        "failure_date": "2025-03-23",
         "detected_within_horizon": true,
-        "first_alert_rul": 12,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 25,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 16,
+        "device_id": 149,
+        "failure_date": "2025-04-06",
         "detected_within_horizon": true,
-        "first_alert_rul": 20,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 16,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 38,
+        "device_id": 178,
+        "failure_date": "2025-02-17",
         "detected_within_horizon": true,
-        "first_alert_rul": 9,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 12,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 42,
+        "device_id": 186,
+        "failure_date": "2025-07-31",
         "detected_within_horizon": true,
-        "first_alert_rul": 7,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 10,
+        "failure_mode": "port_surge"
       },
       {
-        "unit_id": 43,
+        "device_id": 212,
+        "failure_date": "2025-06-21",
         "detected_within_horizon": true,
-        "first_alert_rul": 8,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 20,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 46,
+        "device_id": 248,
+        "failure_date": "2025-08-13",
         "detected_within_horizon": true,
-        "first_alert_rul": 10,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "port_surge"
       },
       {
-        "unit_id": 49,
+        "device_id": 289,
+        "failure_date": "2025-08-11",
         "detected_within_horizon": true,
-        "first_alert_rul": 20,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 27,
+        "failure_mode": "psu"
       },
       {
-        "unit_id": 51,
+        "device_id": 375,
+        "failure_date": "2025-07-21",
         "detected_within_horizon": true,
-        "first_alert_rul": 6,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 12,
+        "failure_mode": "port_surge"
       },
       {
-        "unit_id": 56,
+        "device_id": 400,
+        "failure_date": "2025-08-16",
         "detected_within_horizon": true,
-        "first_alert_rul": 24,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 29,
+        "failure_mode": "port_surge"
       },
       {
-        "unit_id": 57,
+        "device_id": 419,
+        "failure_date": "2025-04-04",
         "detected_within_horizon": true,
-        "first_alert_rul": 6,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 24,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 66,
+        "device_id": 427,
+        "failure_date": "2025-07-14",
         "detected_within_horizon": true,
-        "first_alert_rul": 18,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "optics"
       },
       {
-        "unit_id": 71,
+        "device_id": 445,
+        "failure_date": "2025-07-26",
         "detected_within_horizon": true,
-        "first_alert_rul": 8,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "port_surge"
       },
       {
-        "unit_id": 73,
+        "device_id": 451,
+        "failure_date": "2025-05-21",
         "detected_within_horizon": true,
-        "first_alert_rul": 18,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "psu"
       },
       {
-        "unit_id": 74,
+        "device_id": 466,
+        "failure_date": "2025-08-29",
         "detected_within_horizon": true,
-        "first_alert_rul": 6,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 30,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 77,
+        "device_id": 492,
+        "failure_date": "2025-01-23",
         "detected_within_horizon": true,
-        "first_alert_rul": 6,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 6,
+        "failure_mode": "optics"
       },
       {
-        "unit_id": 79,
+        "device_id": 498,
+        "failure_date": "2025-09-13",
         "detected_within_horizon": true,
-        "first_alert_rul": 7,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 8,
+        "failure_mode": "thermal"
       },
       {
-        "unit_id": 92,
+        "device_id": 553,
+        "failure_date": "2025-06-10",
         "detected_within_horizon": true,
-        "first_alert_rul": 22,
-        "false_alarms_far": 0
-      },
-      {
-        "unit_id": 93,
-        "detected_within_horizon": true,
-        "first_alert_rul": 7,
-        "false_alarms_far": 0
+        "first_alert_lead_days": 8,
+        "failure_mode": "thermal"
       }
     ]
   },
   "reliability": [
     {
       "bin": "0.0-0.1",
-      "n": 4025,
-      "mean_proba": 0.001338462013093906,
-      "observed_rate": 0.0007453416149068323
+      "n": 34484,
+      "mean_proba": 0.0010179711629028374,
+      "observed_rate": 0.000898967637165062
     },
     {
       "bin": "0.1-0.2",
-      "n": 46,
-      "mean_proba": 0.1406169998536311,
-      "observed_rate": 0.21739130434782608
+      "n": 94,
+      "mean_proba": 0.143922492006961,
+      "observed_rate": 0.2127659574468085
     },
     {
       "bin": "0.2-0.3",
-      "n": 22,
-      "mean_proba": 0.23824094380227034,
-      "observed_rate": 0.18181818181818182
+      "n": 25,
+      "mean_proba": 0.23798856607608754,
+      "observed_rate": 0.44
     },
     {
       "bin": "0.3-0.4",
-      "n": 18,
-      "mean_proba": 0.3531636953736053,
-      "observed_rate": 0.1111111111111111
+      "n": 24,
+      "mean_proba": 0.3483496610904151,
+      "observed_rate": 0.5416666666666666
     },
     {
       "bin": "0.4-0.5",
-      "n": 10,
-      "mean_proba": 0.4495158873356055,
-      "observed_rate": 0.5
+      "n": 14,
+      "mean_proba": 0.45580884568206975,
+      "observed_rate": 0.5714285714285714
     },
     {
       "bin": "0.5-0.6",
       "n": 22,
-      "mean_proba": 0.5435926521584344,
-      "observed_rate": 0.5909090909090909
+      "mean_proba": 0.5433699541333197,
+      "observed_rate": 0.3181818181818182
     },
     {
       "bin": "0.6-0.7",
-      "n": 20,
-      "mean_proba": 0.6554543518523597,
-      "observed_rate": 0.45
+      "n": 16,
+      "mean_proba": 0.6514670528943742,
+      "observed_rate": 0.875
     },
     {
       "bin": "0.7-0.8",
-      "n": 25,
-      "mean_proba": 0.7507952133411133,
-      "observed_rate": 0.76
+      "n": 17,
+      "mean_proba": 0.7597232239219125,
+      "observed_rate": 0.8823529411764706
     },
     {
       "bin": "0.8-0.9",
-      "n": 35,
-      "mean_proba": 0.8450822537275776,
-      "observed_rate": 0.8571428571428571
-    },
-    {
-      "bin": "0.9-1.0",
-      "n": 66,
-      "mean_proba": 0.9622634367166687,
-      "observed_rate": 0.9848484848484849
+      "n": 12,
+      "mean_proba": 0.8232219463196951,
+      "observed_rate": 1.0
     }
   ],
   "latency": {
-    "single_p50_ms": 1.3472500004354515,
-    "single_p95_ms": 1.955079999697773,
-    "single_p99_ms": 2.0894900000894268,
-    "batch_1000_ms": 1.9790999995166203
+    "single_p50_ms": 14.391949999662756,
+    "single_p95_ms": 18.23109500005558,
+    "single_p99_ms": 24.847465000630105,
+    "batch_1000_ms": 24.818199999572244
   },
-  "operating_fleet": {
-    "rows": 13096,
-    "units": 100,
-    "positive_rows": 1,
+  "operating_period": {
+    "rows": 11955,
+    "devices": 502,
+    "positive_rows": 35,
     "row_level": {
-      "recall": 1.0,
-      "fpr": 0.0018,
-      "precision": 0.0417,
-      "f1": 0.08,
-      "pr_auc": 0.2,
-      "roc_auc": 0.9997,
-      "cost_per_1000": 1.7563,
+      "recall": 0.8571,
+      "fpr": 0.0444,
+      "precision": 0.0537,
+      "f1": 0.101,
+      "pr_auc": 0.621,
+      "roc_auc": 0.9533,
+      "cost_per_1000": 48.4316,
       "confusion_matrix": [
         [
-          13072,
-          23
+          11391,
+          529
         ],
         [
-          0,
-          1
+          5,
+          30
         ]
       ]
     },
-    "unit_level_last_cycle": {
-      "units_due_within_horizon": 1,
-      "recall": 1.0,
-      "fpr": 0.06060606060606061,
-      "confusion_matrix": [
-        [
-          93,
-          6
-        ],
-        [
-          0,
-          1
-        ]
-      ],
-      "alerted_units_true_rul": {
-        "31": 8,
-        "34": 7,
-        "35": 11,
-        "68": 8,
-        "76": 10,
-        "81": 8,
-        "82": 9
+    "failures": 5,
+    "failures_detected": 5,
+    "events": [
+      {
+        "device_id": 112,
+        "failure_date": "2026-01-25",
+        "detected_within_horizon": true,
+        "first_alert_lead_days": 20,
+        "failure_mode": "thermal"
+      },
+      {
+        "device_id": 195,
+        "failure_date": "2026-01-15",
+        "detected_within_horizon": true,
+        "first_alert_lead_days": 10,
+        "failure_mode": "psu"
+      },
+      {
+        "device_id": 383,
+        "failure_date": "2026-01-22",
+        "detected_within_horizon": true,
+        "first_alert_lead_days": 4,
+        "failure_mode": "unknown"
+      },
+      {
+        "device_id": 473,
+        "failure_date": "2026-01-14",
+        "detected_within_horizon": true,
+        "first_alert_lead_days": 13,
+        "failure_mode": "optics"
+      },
+      {
+        "device_id": 580,
+        "failure_date": "2026-01-28",
+        "detected_within_horizon": true,
+        "first_alert_lead_days": 27,
+        "failure_mode": "psu"
       }
-    }
+    ],
+    "devices_with_false_alarms": 151
   },
   "ab_test": {
     "design": {
-      "randomization_unit": "unit_id (sticky: unit_id % 2), 50/50",
-      "arm_a_control": "rule: rolling health index >= 2.98 (status quo condition monitoring)",
-      "arm_b_treatment": "logistic_regression_hpo (threshold 0.135)",
-      "primary_metric": "expected error cost per 1000 engine-cycles (FN:FP = 10:1), compared by unit",
+      "randomization_unit": "site (sticky: site_id % 2), 50/50; the replacement switch stays in the arm of its site",
+      "arm_a_control": "rule-based monitoring: alert when anomaly_count_7d >= 4 (anomalies vs the model profile)",
+      "arm_b_treatment": "random_forest_hpo (threshold 0.001124)",
+      "primary_metric": "expected error cost per 1000 device-days (FN:FP = 10:1), compared by device",
       "secondary_metrics": [
-        "recall@7 cycles",
+        "recall@7 days",
         "FPR",
-        "precision (alert fatigue)"
+        "precision (alert fatigue of the NOC)",
+        "share of failures detected >= 3 days ahead"
       ],
       "guardrails": [
         "p95 latency < 50 ms",
-        "API error rate < 1%"
+        "API error rate < 1%",
+        "alerts per day <= NOC capacity"
       ],
       "alpha": 0.05,
-      "power": 0.8
+      "power": 0.8,
+      "data_sources": "Kafka topic switch.telemetry (both arms scored), alerts topic, service desk tickets as ground truth after 7 days"
     },
+    "control_rule_k": 4,
+    "control_rule_feasible_on_train": false,
     "control_rule_test_metrics": {
-      "recall": 0.95,
-      "fpr": 0.0249,
-      "precision": 0.5961,
-      "f1": 0.7325,
-      "pr_auc": 0.8749,
-      "roc_auc": 0.9943,
-      "cost_per_1000": 42.6673
+      "recall": 0.9695,
+      "fpr": 0.4364,
+      "precision": 0.0083,
+      "f1": 0.0165,
+      "pr_auc": 0.2296,
+      "roc_auc": 0.9053,
+      "cost_per_1000": 435.9226
     },
     "sample_size": {
       "recall_mde_abs": 0.05,
-      "positive_cycles_per_arm_recall": 435,
-      "failures_per_arm_recall": 55,
-      "fpr_mde_abs": -0.01245,
-      "negative_cycles_per_arm_fpr": 1855
+      "positive_days_per_arm_recall": 435,
+      "failures_per_arm_recall": 63,
+      "fpr_mde_abs": -0.2182,
+      "negative_days_per_arm_fpr": 72
     },
     "offline_proxy": {
       "arm_a": {
-        "units": 10,
-        "positives": 80,
-        "detected": 78,
-        "negatives": 2268,
-        "false_alarms": 75,
-        "recall": 0.975,
-        "fpr": 0.03306878306878307,
-        "cost_per_1000": 40.45996592844974
+        "units": 59,
+        "positives": 63,
+        "detected": 60,
+        "negatives": 17811,
+        "false_alarms": 8152,
+        "recall": 0.9523809523809523,
+        "fpr": 0.45769468306102973,
+        "cost_per_1000": 457.7598746783037
       },
       "arm_b": {
-        "units": 10,
-        "positives": 80,
-        "detected": 76,
-        "negatives": 1861,
-        "false_alarms": 27,
-        "recall": 0.95,
-        "fpr": 0.014508328855454057,
-        "cost_per_1000": 34.518289541473465
+        "units": 57,
+        "positives": 68,
+        "detected": 68,
+        "negatives": 16766,
+        "false_alarms": 1565,
+        "recall": 1.0,
+        "fpr": 0.09334367171656925,
+        "cost_per_1000": 92.96661518355708
       },
       "cost_test_by_unit": {
-        "u_statistic": 53.0,
-        "p_value": 0.42502551244863873
+        "u_statistic": 3282.0,
+        "p_value": 4.940596360146109e-19
       },
       "recall_test": {
-        "p_a": 0.975,
-        "p_b": 0.95,
-        "z": -0.83225037857648,
-        "p_value": 0.4052676330234939
+        "p_a": 0.9523809523809523,
+        "p_b": 1.0,
+        "z": 1.8204362376194607,
+        "p_value": 0.06869259813836748
       },
       "fpr_test": {
-        "p_a": 0.03306878306878307,
-        "p_b": 0.014508328855454057,
-        "z": -3.8230929102869906,
-        "p_value": 0.0001317880919369241
+        "p_a": 0.45769468306102973,
+        "p_b": 0.09334367171656925,
+        "z": -75.32789882857713,
+        "p_value": 0.0
       }
     }
   },

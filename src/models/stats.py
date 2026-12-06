@@ -1,6 +1,6 @@
 """Statistical tools for hypothesis testing and A/B design (lessons 46-48, 78).
 
-- cluster bootstrap by engine (rows of one engine are correlated, so units are resampled);
+- cluster bootstrap by device (daily rows of one switch are correlated, so devices are resampled);
 - exact McNemar test for paired classifiers on the same rows;
 - Mann-Whitney U test on cross-validation fold scores;
 - two-proportion z-test and sample size for an A/B test.
@@ -31,7 +31,7 @@ def bootstrap_metric_ci(
     alpha: float = 0.05,
     seed: int = 42,
 ) -> dict[str, float]:
-    """Point estimate and percentile CI of `metric(y_true, y_score)` with engines resampled."""
+    """Point estimate and percentile CI of `metric(y_true, y_score)` with devices resampled."""
     y_true, y_score, units = map(np.asarray, (y_true, y_score, units))
     index = _unit_index(units)
     keys = list(index)
@@ -56,7 +56,7 @@ def bootstrap_diff_ci(
     alpha: float = 0.05,
     seed: int = 42,
 ) -> dict[str, float]:
-    """Paired bootstrap of metric(B) - metric(A) on the same resampled engines."""
+    """Paired bootstrap of metric(B) - metric(A) on the same resampled devices."""
     y_true, score_a, score_b, units = map(np.asarray, (y_true, score_a, score_b, units))
     index = _unit_index(units)
     keys = list(index)
@@ -101,7 +101,9 @@ def recall_binomial_test(y_true, y_pred, target: float) -> dict[str, float]:
     return {"detected": k, "positives": n, "p_value": float(stats.binomtest(k, n, target, alternative="greater").pvalue)}
 
 
-def two_proportion_ztest(success_a: int, n_a: int, success_b: int, n_b: int) -> dict[str, float]:
+def two_proportion_ztest(success_a: int, n_a: int, success_b: int, n_b: int) -> dict[str, float | None]:
+    if n_a == 0 or n_b == 0:
+        return {"p_a": success_a / n_a if n_a else None, "p_b": success_b / n_b if n_b else None, "z": None, "p_value": None}
     p_a, p_b = success_a / n_a, success_b / n_b
     pooled = (success_a + success_b) / (n_a + n_b)
     se = np.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
@@ -118,8 +120,8 @@ def sample_size_two_proportions(p_base: float, mde: float, alpha: float = 0.05, 
     return int(np.ceil(num / mde**2))
 
 
-def offline_ab_test(frame: pd.DataFrame, pred_a: str, pred_b: str, target: str, unit_col: str = "unit_id") -> dict[str, Any]:
-    """Offline proxy of the online A/B test: engines are assigned to arms by unit_id parity
+def offline_ab_test(frame: pd.DataFrame, pred_a: str, pred_b: str, target: str, unit_col: str = "device_id") -> dict[str, Any]:
+    """Offline proxy of the online A/B test: devices are assigned to arms by id parity
     (sticky assignment, same as the planned online split); arm A is served by model A, arm B by B."""
     arm_b = frame[unit_col] % 2 == 1
     a, b = frame[~arm_b], frame[arm_b]

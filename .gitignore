@@ -25,11 +25,14 @@ build/
 *.swp
 .DS_Store
 
-# Data (keep samples, ignore large raw dumps if re-downloaded)
+# Data: raw files are regenerated deterministically (python -m src.data.simulator, seed 42);
+# web snapshots in data/reference and samples are kept
+data/raw/*.csv
 data/raw/*.txt
 data/raw/*.zip
 data/processed/*
 !data/processed/.gitkeep
+!data/processed/train_log.txt
 !data/raw/.gitkeep
 !data/samples/
 !data/samples/**

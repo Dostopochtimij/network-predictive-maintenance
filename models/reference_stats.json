@@ -1,54 +1,508 @@
 {
-  "sensor_2": {
-    "mean": 642.3736100000001,
-    "std": 0.3751434399006578
+  "metrics": {
+    "DES-1100-24": {
+      "temp_c": null,
+      "cpu_avg_pct": 12.7,
+      "cpu_max_pct": 19.2,
+      "mem_used_pct": 42.5,
+      "uptime_h": 1522.65,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 25.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 31.7,
+      "uplink_util_max_pct": 60.4,
+      "sfp_rx_dbm": null,
+      "sfp_tx_dbm": null,
+      "poll_success_pct": 99.8
+    },
+    "DES-1210-28/ME": {
+      "temp_c": 33.2,
+      "cpu_avg_pct": 18.3,
+      "cpu_max_pct": 24.9,
+      "mem_used_pct": 42.1,
+      "uptime_h": 1422.4499999999998,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 28.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 27.7,
+      "uplink_util_max_pct": 57.55,
+      "sfp_rx_dbm": -9.04,
+      "sfp_tx_dbm": -4.23,
+      "poll_success_pct": 99.8
+    },
+    "DES-1228/ME": {
+      "temp_c": null,
+      "cpu_avg_pct": 16.9,
+      "cpu_max_pct": 23.4,
+      "mem_used_pct": 39.8,
+      "uptime_h": 1484.9,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 25.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 29.5,
+      "uplink_util_max_pct": 59.9,
+      "sfp_rx_dbm": null,
+      "sfp_tx_dbm": null,
+      "poll_success_pct": 99.8
+    },
+    "DES-3052": {
+      "temp_c": 26.3,
+      "cpu_avg_pct": 22.9,
+      "cpu_max_pct": 29.4,
+      "mem_used_pct": 42.2,
+      "uptime_h": 1621.5,
+      "reboots": 0.0,
+      "port_flaps": 1.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 22.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 31.5,
+      "uplink_util_max_pct": 60.3,
+      "sfp_rx_dbm": null,
+      "sfp_tx_dbm": null,
+      "poll_success_pct": 99.8
+    },
+    "DES-3200-28": {
+      "temp_c": 33.4,
+      "cpu_avg_pct": 19.3,
+      "cpu_max_pct": 25.9,
+      "mem_used_pct": 40.4,
+      "uptime_h": 1542.9,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 24.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 30.0,
+      "uplink_util_max_pct": 59.3,
+      "sfp_rx_dbm": -8.39,
+      "sfp_tx_dbm": -3.8,
+      "poll_success_pct": 99.8
+    },
+    "T2600G-28TS": {
+      "temp_c": 35.2,
+      "cpu_avg_pct": 14.3,
+      "cpu_max_pct": 21.0,
+      "mem_used_pct": 42.6,
+      "uptime_h": 1606.75,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 20.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 31.4,
+      "uplink_util_max_pct": 60.9,
+      "sfp_rx_dbm": -8.97,
+      "sfp_tx_dbm": -3.97,
+      "poll_success_pct": 99.8
+    },
+    "T2700G-28TQ": {
+      "temp_c": 33.7,
+      "cpu_avg_pct": 27.4,
+      "cpu_max_pct": 33.9,
+      "mem_used_pct": 39.0,
+      "uptime_h": 3006.6000000000004,
+      "reboots": 0.0,
+      "port_flaps": 0.0,
+      "uplink_flaps": 0.0,
+      "storm_events": 0.0,
+      "crc_errors": 36.0,
+      "cable_faults": 0.0,
+      "stp_changes": 0.0,
+      "uplink_util_avg_pct": 47.0,
+      "uplink_util_max_pct": 76.2,
+      "sfp_rx_dbm": null,
+      "sfp_tx_dbm": null,
+      "poll_success_pct": 99.8
+    }
   },
-  "sensor_3": {
-    "mean": 1586.8008699999998,
-    "std": 4.570591608397184
+  "metrics_fleet": {
+    "temp_c": 33.1,
+    "cpu_avg_pct": 18.2,
+    "cpu_max_pct": 25.0,
+    "mem_used_pct": 41.3,
+    "uptime_h": 1596.3,
+    "reboots": 0.0,
+    "port_flaps": 0.0,
+    "uplink_flaps": 0.0,
+    "storm_events": 0.0,
+    "crc_errors": 25.0,
+    "cable_faults": 0.0,
+    "stp_changes": 0.0,
+    "uplink_util_avg_pct": 31.0,
+    "uplink_util_max_pct": 60.4,
+    "sfp_rx_dbm": -8.57,
+    "sfp_tx_dbm": -4.04,
+    "poll_success_pct": 99.8
   },
-  "sensor_4": {
-    "mean": 1402.64538,
-    "std": 5.934293209093352
-  },
-  "sensor_7": {
-    "mean": 553.95785,
-    "std": 0.6325158921749369
-  },
-  "sensor_8": {
-    "mean": 2388.0576100000003,
-    "std": 0.05488716152708751
-  },
-  "sensor_9": {
-    "mean": 9055.98511,
-    "std": 8.466265495443619
-  },
-  "sensor_11": {
-    "mean": 47.34997,
-    "std": 0.1771018468683039
-  },
-  "sensor_12": {
-    "mean": 521.92074,
-    "std": 0.5183449950891142
-  },
-  "sensor_13": {
-    "mean": 2388.05569,
-    "std": 0.05533521379634264
-  },
-  "sensor_15": {
-    "mean": 8.418042000000002,
-    "std": 0.02655199021136048
-  },
-  "sensor_17": {
-    "mean": 392.253,
-    "std": 1.16031777429174
-  },
-  "sensor_20": {
-    "mean": 38.93545999999999,
-    "std": 0.1298154091024654
-  },
-  "sensor_21": {
-    "mean": 23.3620551,
-    "std": 0.08056017388018477
+  "features": {
+    "DES-1100-24": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.7685356087469911
+      ],
+      "crc_errors_7d_log": [
+        5.5093883366279774,
+        1.5003446852581557
+      ],
+      "poll_loss_7d": [
+        0.29999999999999716,
+        0.258229890197762
+      ],
+      "port_flaps_7d_log": [
+        1.6094379124341003,
+        0.7573500697954575
+      ],
+      "reboots_7d": [
+        0.0,
+        0.14678867721163685
+      ],
+      "rx_drop_30d": [
+        0.0,
+        0.05
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.05
+      ],
+      "temp_max_7d": [
+        33.1,
+        0.05
+      ],
+      "temp_trend_7d": [
+        0.0,
+        0.05
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.27139706232111865
+      ],
+      "uptime_days_log": [
+        4.165792749761568,
+        1.1327197651516856
+      ]
+    },
+    "DES-1210-28/ME": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.6060881964539213
+      ],
+      "crc_errors_7d_log": [
+        5.648974238161206,
+        1.3996786208217724
+      ],
+      "poll_loss_7d": [
+        0.29999999999999716,
+        0.30659964237329357
+      ],
+      "port_flaps_7d_log": [
+        1.3862943611198906,
+        0.8296863671930576
+      ],
+      "reboots_7d": [
+        0.0,
+        0.16730783158568305
+      ],
+      "rx_drop_30d": [
+        0.2400000000000002,
+        0.26686799999999955
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.4570559871719397
+      ],
+      "temp_max_7d": [
+        35.2,
+        5.633880000000006
+      ],
+      "temp_trend_7d": [
+        -0.008333333333336412,
+        1.4331800000000132
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.32429001341292985
+      ],
+      "uptime_days_log": [
+        4.09933210373314,
+        1.143976938322506
+      ]
+    },
+    "DES-1228/ME": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.8354708015231485
+      ],
+      "crc_errors_7d_log": [
+        5.575949103146316,
+        1.1813736494375742
+      ],
+      "poll_loss_7d": [
+        0.29999999999999716,
+        0.2680445885560113
+      ],
+      "port_flaps_7d_log": [
+        1.6094379124341003,
+        0.7573500697954575
+      ],
+      "reboots_7d": [
+        0.0,
+        0.15984345163197178
+      ],
+      "rx_drop_30d": [
+        0.0,
+        0.05
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.34466401623664206
+      ],
+      "temp_max_7d": [
+        33.1,
+        0.05
+      ],
+      "temp_trend_7d": [
+        0.0,
+        0.05
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.288568169794285
+      ],
+      "uptime_days_log": [
+        4.143961099511028,
+        1.1671392403483738
+      ]
+    },
+    "DES-3052": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.7692317836666336
+      ],
+      "crc_errors_7d_log": [
+        5.420534999272286,
+        1.2182350234427368
+      ],
+      "poll_loss_7d": [
+        0.2857142857142918,
+        0.3018259740182843
+      ],
+      "port_flaps_7d_log": [
+        2.1972245773362196,
+        0.655061238528903
+      ],
+      "reboots_7d": [
+        0.0,
+        0.15689545727091495
+      ],
+      "rx_drop_30d": [
+        0.0,
+        0.05
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        1.0276600098981747
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.41486058258789554
+      ],
+      "temp_max_7d": [
+        28.2,
+        5.1891
+      ],
+      "temp_trend_7d": [
+        0.0,
+        1.569084999999995
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.43978651595880364
+      ],
+      "uptime_days_log": [
+        4.2279887957020765,
+        1.021457593843434
+      ]
+    },
+    "DES-3200-28": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.6703790284643946
+      ],
+      "crc_errors_7d_log": [
+        5.4510384535657,
+        1.4436100501111175
+      ],
+      "poll_loss_7d": [
+        0.29999999999999716,
+        0.2889741612199568
+      ],
+      "port_flaps_7d_log": [
+        1.6094379124341003,
+        0.7573500697954575
+      ],
+      "reboots_7d": [
+        0.0,
+        0.15790924239400328
+      ],
+      "rx_drop_30d": [
+        0.19000000000000128,
+        0.2816940000000019
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.5259874361003738
+      ],
+      "temp_max_7d": [
+        35.4,
+        5.633879999999995
+      ],
+      "temp_trend_7d": [
+        0.0,
+        1.4949550000000125
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.4079736221663676
+      ],
+      "uptime_days_log": [
+        4.178800593762417,
+        1.105128431727658
+      ]
+    },
+    "T2600G-28TS": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.689129241492399
+      ],
+      "crc_errors_7d_log": [
+        5.303304908059076,
+        1.2530392388391178
+      ],
+      "poll_loss_7d": [
+        0.29999999999998295,
+        0.26311596003840154
+      ],
+      "port_flaps_7d_log": [
+        1.6094379124341003,
+        0.7573500697954575
+      ],
+      "reboots_7d": [
+        0.0,
+        0.14354171179438388
+      ],
+      "rx_drop_30d": [
+        0.25,
+        0.2520419999999999
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        0.0,
+        0.38648544160653087
+      ],
+      "temp_max_7d": [
+        37.1,
+        5.4856200000000035
+      ],
+      "temp_trend_7d": [
+        -0.00833333333333286,
+        1.2602100000000074
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.3214060450252209
+      ],
+      "uptime_days_log": [
+        4.219078674684264,
+        1.0390643055425925
+      ]
+    },
+    "T2700G-28TQ": {
+      "cable_fault_days_7d": [
+        0.0,
+        0.8625438598604949
+      ],
+      "crc_errors_7d_log": [
+        6.115892125483034,
+        1.4357463539175215
+      ],
+      "poll_loss_7d": [
+        0.29999999999998295,
+        0.25895666680963186
+      ],
+      "port_flaps_7d_log": [
+        1.6094379124341003,
+        0.7573500697954575
+      ],
+      "reboots_7d": [
+        0.0,
+        0.08592212021551009
+      ],
+      "rx_drop_30d": [
+        0.0,
+        0.05
+      ],
+      "storm_events_7d_log": [
+        0.6931471805599453,
+        0.6011425692811646
+      ],
+      "stp_changes_7d": [
+        1.0,
+        1.4826
+      ],
+      "temp_max_7d": [
+        35.1,
+        1.4826
+      ],
+      "temp_trend_7d": [
+        0.0,
+        0.8648500000000034
+      ],
+      "uplink_flaps_7d": [
+        0.0,
+        0.270324337833475
+      ],
+      "uptime_days_log": [
+        4.837405613980519,
+        0.8017911346632738
+      ]
+    }
   }
 }

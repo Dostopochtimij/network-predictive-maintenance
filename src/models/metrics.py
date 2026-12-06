@@ -25,7 +25,7 @@ COST_FP = 1.0
 
 
 def expected_cost(y_true, y_pred, per: int = 1000) -> float:
-    """Cost of errors per `per` engine-cycles."""
+    """Cost of errors per `per` device-days."""
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
     return float((COST_FN * fn + COST_FP * fp) / max(1, tn + fp + fn + tp) * per)
 
@@ -59,13 +59,20 @@ def meets_business_targets(metrics: dict[str, Any]) -> bool:
 
 def _rates(y_true: np.ndarray, y_proba: np.ndarray, thresholds: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     pos = y_true == 1
-    pred = y_proba[None, :] >= thresholds[:, None]
-    tp = (pred & pos).sum(axis=1)
-    fp = (pred & ~pos).sum(axis=1)
-    recall = tp / max(1, pos.sum())
-    fpr = fp / max(1, (~pos).sum())
+    scores_pos, scores_neg = np.sort(y_proba[pos]), np.sort(y_proba[~pos])
+    tp = len(scores_pos) - np.searchsorted(scores_pos, thresholds, side="left")
+    fp = len(scores_neg) - np.searchsorted(scores_neg, thresholds, side="left")
+    recall = tp / max(1, len(scores_pos))
+    fpr = fp / max(1, len(scores_neg))
     precision = np.divide(tp, tp + fp, out=np.zeros(len(thresholds)), where=(tp + fp) > 0)
     return recall, fpr, precision
+
+
+def candidate_thresholds(y_proba: np.ndarray) -> np.ndarray:
+    """Fixed grid plus quantiles of the scores: models without class weights put the operating
+    point far below 0.005 when positives are 0.4% of the rows."""
+    quantiles = np.quantile(y_proba, np.linspace(0.5, 1.0, 1001))
+    return np.unique(np.concatenate([np.arange(0.005, 1.0, 0.005), quantiles[quantiles > 0]]))
 
 
 def select_threshold(
@@ -85,7 +92,7 @@ def select_threshold(
     """
     y_true = np.asarray(y_true).astype(int)
     y_proba = np.asarray(y_proba, dtype=float)
-    thresholds = np.round(np.concatenate([np.arange(0.0005, 0.005, 0.0005), np.arange(0.005, 1.0, 0.005)]), 4)
+    thresholds = candidate_thresholds(y_proba)
     recall, fpr, _ = _rates(y_true, y_proba, thresholds)
     n_pos, n_neg = int((y_true == 1).sum()), int((y_true == 0).sum())
     cost = COST_FN * (1 - recall) * n_pos + COST_FP * fpr * n_neg
