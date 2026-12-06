@@ -1,12 +1,17 @@
-"""ETL: raw TXT -> PostgreSQL layers RAW -> CLEANED -> FEATURES -> ENRICHED -> FEATURE STORE -> MART.
+"""ETL: raw CSV -> PostgreSQL layers RAW -> CLEANED -> FEATURES -> ENRICHED -> FEATURE STORE -> MART.
 
-Run: python -m src.etl_pipeline [--skip-db]
+Datasets: HIST = telemetry of 2025 (training), OPS = January 2026 (operating period, replayed
+to Kafka as live telemetry and used for the out-of-time check).
+
+Run: python -m src.etl_pipeline [--skip-db] [--regenerate]
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import logging
 import uuid
 from pathlib import Path
@@ -15,45 +20,57 @@ import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from src.data.catalog import MODEL_CATALOG
 from src.data.columns import (
-    BASE_SENSORS,
     FEATURE_COLUMNS,
-    RAW_COLUMNS,
-    REFERENCE_COLUMNS,
+    LABEL_COLUMNS,
+    LONG_FEATURES,
+    METRIC_DICTIONARY,
+    METRICS,
+    ROLLING_FEATURES,
     SELECTION_DROPPED,
-    SENSOR_COLUMNS_USEFUL,
-    SENSOR_DICTIONARY,
-    SENSORS_DROP,
+    STATIC_FEATURES,
     TARGET_COLUMN,
+    entity_id_for,
 )
-from src.data.download import RUL_NAME, TEST_NAME, TRAIN_NAME, ensure_cmapss_files
 from src.data.features import (
     CleaningLog,
-    clean_dataframe,
-    compute_reference_stats,
-    engineer_features,
-    load_raw_txt,
-    load_rul_truth,
+    add_health_indices,
+    add_labels,
+    clean_inventory,
+    clean_telemetry,
+    clean_tickets,
+    compute_feature_reference,
+    compute_features,
+    device_attributes,
     save_reference_stats,
 )
 from src.data.quality import profile_dataframe
+from src.data.simulator import HIST_END, OPS_END, START, ensure_raw_files
 from src.utils.config import PROJECT_ROOT
 from src.utils.db import apply_schema, get_engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("etl")
 
-DATASET = "FD001"
-# Operating fleet: truncated trajectories of test_FD001, replayed to Kafka as live telemetry.
-OPS_DATASET = "FD001_OPS"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+DATASETS = {"HIST": HIST_END, "OPS": OPS_END}
+SOURCES = {"inventory": "NetBox inventory export", "telemetry": "SNMP poller (Zabbix export)", "tickets": "Service desk"}
 
 FEATURES_LAYER_COLUMNS = (
-    ["dataset", "unit_id", "cycle", "rul", TARGET_COLUMN, "op_setting_1", "op_setting_2"]
-    + SENSOR_COLUMNS_USEFUL
-    + [c for c in FEATURE_COLUMNS if c not in BASE_SENSORS and not c.endswith("_health_index")]
+    ["dataset", "device_id", "obs_date", "day_no", *LABEL_COLUMNS, "model", "site_type", *METRICS, "uptime_days_log"]
+    + ROLLING_FEATURES + LONG_FEATURES + STATIC_FEATURES
 )
-ENRICHED_COLUMNS = ["dataset", "unit_id", "cycle", "rul", TARGET_COLUMN] + FEATURE_COLUMNS + REFERENCE_COLUMNS
+ENRICHED_COLUMNS = (
+    ["dataset", "entity_id", "device_id", "obs_date", *LABEL_COLUMNS, "model", "site_type", "spec_temp_max_c", *METRICS]
+    + [c for c in FEATURE_COLUMNS if c not in METRICS]
+)
+RAW_INVENTORY_COLUMNS = [
+    "device_id", "hostname", "site_id", "model", "site_type", "install_date", "decommission_date",
+    "uplink_type", "ring_member", "has_ups", "grounding_ok", "outdoor_links", "replaced_device_id",
+]
+RAW_TELEMETRY_COLUMNS = ["device_id", "obs_date", "firmware", *METRICS]
+RAW_TICKET_COLUMNS = ["ticket_id", "device_id", "hostname", "failure_date", "failure_mode", "action", "description"]
 
 
 def file_metadata(path: Path) -> dict:
@@ -62,152 +79,199 @@ def file_metadata(path: Path) -> dict:
         "source_file": path.name,
         "file_md5": hashlib.md5(data).hexdigest(),
         "file_size_bytes": len(data),
-        "row_count": sum(1 for line in data.splitlines() if line.strip()),
+        "row_count": max(0, sum(1 for line in data.splitlines() if line.strip()) - 1),
     }
 
 
+def _copy_insert(table, conn, keys, data_iter) -> None:
+    """pandas.to_sql method: bulk load through COPY ... FROM STDIN (CSV)."""
+    buf = io.StringIO()
+    csv.writer(buf).writerows(data_iter)
+    buf.seek(0)
+    cols = ", ".join(f'"{k}"' for k in keys)
+    name = f"{table.schema}.{table.name}" if table.schema else table.name
+    with conn.connection.cursor() as cur:
+        cur.copy_expert(f"COPY {name} ({cols}) FROM STDIN WITH CSV", buf)
+
+
 def _to_sql(df: pd.DataFrame, table: str, schema: str, engine: Engine) -> None:
-    df.to_sql(table, engine, schema=schema, if_exists="append", index=False, method="multi", chunksize=1000)
+    frame = df.astype(object).where(df.notna(), None)
+    frame.to_sql(table, engine, schema=schema, if_exists="append", index=False, method=_copy_insert, chunksize=50_000)
 
 
-def _register_batch(engine: Engine, meta: dict) -> tuple[int, bool]:
+def _register_batch(engine: Engine, source_system: str, meta: dict) -> tuple[int, bool]:
     """Returns (batch_id, is_new). A file with an already loaded checksum is not loaded again."""
     with engine.begin() as conn:
-        existing = conn.execute(
-            text("SELECT batch_id FROM raw.load_batches WHERE file_md5 = :md5"), {"md5": meta["file_md5"]}
-        ).scalar()
+        existing = conn.execute(text("SELECT batch_id FROM raw.load_batches WHERE file_md5 = :md5"), {"md5": meta["file_md5"]}).scalar()
         if existing is not None:
-            logger.info("RAW: file %s (md5=%s) already loaded as batch %s", meta["source_file"], meta["file_md5"], existing)
+            logger.info("RAW: %s (md5=%s) already loaded as batch %s", meta["source_file"], meta["file_md5"], existing)
             return int(existing), False
         batch_id = conn.execute(
             text(
                 """
                 INSERT INTO raw.load_batches (source_system, source_file, file_md5, file_size_bytes, row_count)
-                VALUES ('NASA PCoE C-MAPSS', :source_file, :file_md5, :file_size_bytes, :row_count)
+                VALUES (:source_system, :source_file, :file_md5, :file_size_bytes, :row_count)
                 RETURNING batch_id
                 """
             ),
-            meta,
+            {"source_system": source_system, **meta},
         ).scalar()
     return int(batch_id), True
 
 
-def load_raw_layer(engine: Engine, raw: pd.DataFrame, meta: dict, dataset: str = DATASET) -> int:
-    """Append-only load of sensor readings."""
-    batch_id, is_new = _register_batch(engine, meta)
+def read_raw_file(kind: str, path: Path) -> pd.DataFrame:
+    if kind == "inventory":
+        df = pd.read_csv(path)
+        for col in ("install_date", "decommission_date"):
+            df[col] = pd.to_datetime(df[col]).dt.date
+        df["replaced_device_id"] = df["replaced_device_id"].astype("Int64")
+        return df[RAW_INVENTORY_COLUMNS]
+    if kind == "telemetry":
+        df = pd.read_csv(path, dtype={"firmware": str})
+        df["obs_date"] = pd.to_datetime(df["obs_date"]).dt.date
+        return df[RAW_TELEMETRY_COLUMNS]
+    df = pd.read_csv(path)
+    df["failure_date"] = pd.to_datetime(df["failure_date"]).dt.date
+    return df[RAW_TICKET_COLUMNS]
+
+
+RAW_TABLES = {"inventory": "device_inventory", "telemetry": "switch_telemetry", "tickets": "failure_tickets"}
+
+
+def load_raw(engine: Engine, kind: str, path: Path, dataset: str | None = None) -> int:
+    """Append-only load of one source file into the RAW layer."""
+    batch_id, is_new = _register_batch(engine, SOURCES[kind], file_metadata(path))
     if is_new:
-        frame = raw[RAW_COLUMNS].copy()
-        frame.insert(0, "dataset", dataset)
+        frame = read_raw_file(kind, path)
+        if dataset is not None:
+            frame.insert(0, "dataset", dataset)
         frame.insert(0, "batch_id", batch_id)
-        _to_sql(frame, "sensor_readings", "raw", engine)
-        logger.info("RAW: %s batch %s, %s rows", dataset, batch_id, len(frame))
+        _to_sql(frame, RAW_TABLES[kind], "raw", engine)
+        logger.info("RAW: %s %s batch %s, %s rows", kind, dataset or "", batch_id, len(frame))
     return batch_id
 
 
-def load_rul_truth_layer(engine: Engine, truth: pd.DataFrame, meta: dict, dataset: str = OPS_DATASET) -> int:
-    batch_id, is_new = _register_batch(engine, meta)
-    if is_new:
-        frame = truth.copy()
-        frame.insert(0, "dataset", dataset)
-        frame.insert(0, "batch_id", batch_id)
-        _to_sql(frame, "rul_ground_truth", "raw", engine)
-        logger.info("RAW: RUL ground truth batch %s, %s units", batch_id, len(frame))
-    return batch_id
-
-
-def read_raw_batch(engine: Engine, batch_id: int) -> pd.DataFrame:
-    cols = ", ".join(RAW_COLUMNS)
-    return pd.read_sql(
-        text(f"SELECT {cols} FROM raw.sensor_readings WHERE batch_id = :b ORDER BY unit_id, cycle"),
+def read_raw_batch(engine: Engine, kind: str, batch_id: int) -> pd.DataFrame:
+    cols = {"inventory": RAW_INVENTORY_COLUMNS, "telemetry": RAW_TELEMETRY_COLUMNS, "tickets": RAW_TICKET_COLUMNS}[kind]
+    df = pd.read_sql(
+        text(f"SELECT {', '.join(cols)} FROM raw.{RAW_TABLES[kind]} WHERE batch_id = :b ORDER BY id"),
         engine,
         params={"b": batch_id},
     )
+    for col in ("obs_date", "install_date", "decommission_date", "failure_date"):
+        if col in df.columns:
+            df[col] = pd.to_datetime(df[col]).dt.date
+    return df
 
 
-def sensor_dictionary_frame(reference: dict) -> pd.DataFrame:
+def metric_dictionary_frame(reference: dict) -> pd.DataFrame:
     rows = []
-    for sensor, meta in SENSOR_DICTIONARY.items():
-        if sensor in SENSORS_DROP:
-            note = "dropped in cleaned layer: constant in FD001"
-        elif sensor in SELECTION_DROPPED:
-            note = f"dropped in enriched layer: {SELECTION_DROPPED[sensor]}"
-        else:
-            note = "selected"
+    for metric, meta in METRIC_DICTIONARY.items():
+        lo, hi = meta["range"]
         rows.append(
             {
-                "sensor": sensor,
-                **meta,
-                "healthy_mean": reference.get(sensor, {}).get("mean"),
-                "healthy_std": reference.get(sensor, {}).get("std"),
-                "selected": sensor in BASE_SENSORS,
-                "selection_note": note,
+                "metric": metric,
+                "description": meta["description"],
+                "unit": meta["unit"],
+                "subsystem": meta["subsystem"],
+                "kind": meta["kind"],
+                "source": meta["source"],
+                "valid_min": lo,
+                "valid_max": hi,
+                "fleet_median": reference["metrics_fleet"].get(metric),
+                "selected": metric in FEATURE_COLUMNS,
+                "selection_note": SELECTION_DROPPED.get(metric, "selected" if metric in FEATURE_COLUMNS else "used in windows/indices"),
             }
         )
     return pd.DataFrame(rows)
 
 
-def build_layers(raw: pd.DataFrame, dataset: str = DATASET) -> dict[str, object]:
-    """Pure-pandas transformation of all layers (shared by DB and --skip-db modes)."""
-    from src.feature_store.enrichment import scrape_dataset_reference
+def build_layers(raw: dict[str, pd.DataFrame]) -> dict[str, object]:
+    """Pure-pandas transformation of all layers (shared by DB and --skip-db modes).
+
+    raw: inventory, telemetry_HIST, telemetry_OPS, tickets_HIST, tickets_OPS.
+    """
+    from src.feature_store.enrichment import scrape_model_specs, weather_reference
 
     log = CleaningLog()
-    cleaned = clean_dataframe(raw, log)
+    inventory = clean_inventory(raw["inventory"], log)
+    tickets = pd.concat(
+        [clean_tickets(raw[f"tickets_{ds}"], log).assign(dataset=ds) for ds in DATASETS], ignore_index=True
+    )
+    cleaned_hist, reference = clean_telemetry(raw["telemetry_HIST"], inventory, log)
+    cleaned_ops, _ = clean_telemetry(raw["telemetry_OPS"], inventory, CleaningLog(), reference=reference)
+    cleaned = pd.concat([cleaned_hist.assign(dataset="HIST"), cleaned_ops.assign(dataset="OPS")], ignore_index=True)
+
     quality = pd.DataFrame(
         [
-            {"layer": "raw", **profile_dataframe(raw)},
-            {"layer": "cleaned", **profile_dataframe(cleaned)},
+            {"layer": "raw_hist", **profile_dataframe(raw["telemetry_HIST"], HIST_END)},
+            {"layer": "cleaned_hist", **profile_dataframe(cleaned_hist, HIST_END)},
+            {"layer": "raw_ops", **profile_dataframe(raw["telemetry_OPS"], OPS_END)},
+            {"layer": "cleaned_ops", **profile_dataframe(cleaned_ops, OPS_END)},
         ]
     )
-    reference = compute_reference_stats(cleaned)
-    feats = engineer_features(cleaned.drop(columns=["is_outlier"]), reference=reference)
-    feats.insert(0, "dataset", dataset)
 
-    reference_df = scrape_dataset_reference()
-    enriched = feats.merge(reference_df[["dataset", *REFERENCE_COLUMNS]], on="dataset", how="left")
+    specs = scrape_model_specs()
+    weather = weather_reference(START, OPS_END)
+    devices = device_attributes(inventory, specs)
+    feats = compute_features(cleaned, devices, weather, reference)
+    reference["features"] = compute_feature_reference(feats[feats["dataset"] == "HIST"])
+    feats = add_health_indices(feats, reference)
+
+    labelled = []
+    for ds, period_end in DATASETS.items():
+        part = feats[feats["dataset"] == ds]
+        known_tickets = tickets[tickets["failure_date"] <= period_end]
+        labelled.append(add_labels(part, known_tickets, period_end))
+    feats = pd.concat(labelled, ignore_index=True)
+    feats["entity_id"] = feats["device_id"].map(entity_id_for)
+    feats[TARGET_COLUMN] = feats[TARGET_COLUMN].astype("Int64")
+
+    hist = feats[feats["dataset"] == "HIST"]
     logger.info(
-        "Layers: raw=%s cleaned=%s features=%s positive_rate=%.3f enrichment=%s",
-        len(raw),
+        "Layers: raw=%s cleaned=%s features=%s known=%s positive_rate=%.4f specs=%s weather=%s",
+        len(raw["telemetry_HIST"]) + len(raw["telemetry_OPS"]),
         len(cleaned),
         len(feats),
-        feats[TARGET_COLUMN].mean(),
-        reference_df["enrichment_source"].iloc[0],
+        int((hist["label_status"] == "known").sum()),
+        hist.loc[hist["label_status"] == "known", TARGET_COLUMN].astype(float).mean(),
+        specs["enrichment_source"].value_counts().to_dict(),
+        weather["enrichment_source"].iloc[0],
     )
     return {
+        "inventory": inventory,
+        "tickets": tickets,
         "cleaned": cleaned,
         "cleaning_log": log.to_frame(),
         "quality": quality,
         "reference": reference,
+        "specs": specs,
+        "weather": weather,
         "features": feats[FEATURES_LAYER_COLUMNS],
-        "enriched": enriched[ENRICHED_COLUMNS],
-        "dataset_reference": reference_df,
-        "sensor_dictionary": sensor_dictionary_frame(reference),
+        "enriched": feats[ENRICHED_COLUMNS],
+        "metric_dictionary": metric_dictionary_frame(reference),
     }
 
 
 def export_local(layers: dict) -> Path:
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    enriched: pd.DataFrame = layers["enriched"]
-    enriched.to_csv(PROCESSED_DIR / "engine_features.csv", index=False)
-    layers["cleaning_log"].to_csv(PROCESSED_DIR / "cleaning_log.csv", index=False)
-    layers["quality"].to_csv(PROCESSED_DIR / "quality_report.csv", index=False)
-    layers["sensor_dictionary"].to_csv(PROCESSED_DIR / "sensor_dictionary.csv", index=False)
-    layers["dataset_reference"].to_csv(PROCESSED_DIR / "dataset_reference.csv", index=False)
+    for name in ("cleaning_log", "quality", "specs", "weather", "metric_dictionary"):
+        layers[name].to_csv(PROCESSED_DIR / f"{name}.csv", index=False)
+    layers["tickets"].to_csv(PROCESSED_DIR / "failure_tickets.csv", index=False)
+    layers["inventory"].to_csv(PROCESSED_DIR / "device_inventory.csv", index=False)
     save_reference_stats(layers["reference"])
-    out = PROCESSED_DIR / "engine_features.parquet"
-    try:
-        enriched.to_parquet(out, index=False)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Parquet export skipped (%s); CSV only", exc)
-        out = PROCESSED_DIR / "engine_features.csv"
+    out = PROCESSED_DIR / "device_features.parquet"
+    layers["enriched"].to_parquet(out, index=False)
     logger.info("Exported layers to %s", PROCESSED_DIR)
     return out
 
 
-def write_db_layers(engine: Engine, layers: dict, batch_id: int, run_id: str, dataset: str = DATASET) -> None:
+def write_db_layers(engine: Engine, layers: dict, batch_ids: dict[str, int], run_id: str) -> None:
+    _to_sql(layers["inventory"], "device_inventory", "cleaned", engine)
     cleaned = layers["cleaned"].copy()
-    cleaned.insert(0, "dataset", dataset)
-    cleaned["source_batch_id"] = batch_id
-    _to_sql(cleaned, "sensor_readings", "cleaned", engine)
+    cleaned["source_batch_id"] = cleaned["dataset"].map({ds: batch_ids[f"telemetry_{ds}"] for ds in DATASETS})
+    _to_sql(cleaned, "switch_telemetry", "cleaned", engine)
+    _to_sql(layers["tickets"], "failure_tickets", "cleaned", engine)
 
     log = layers["cleaning_log"].copy()
     log.insert(0, "run_id", run_id)
@@ -216,21 +280,22 @@ def write_db_layers(engine: Engine, layers: dict, batch_id: int, run_id: str, da
     quality.insert(0, "run_id", run_id)
     _to_sql(quality, "quality_report", "cleaned", engine)
 
-    _to_sql(layers["features"], "engine_features", "features", engine)
-    _to_sql(layers["dataset_reference"], "dataset_reference", "enriched", engine)
-    _to_sql(layers["sensor_dictionary"], "sensor_dictionary", "enriched", engine)
-    _to_sql(layers["enriched"], "engine_features", "enriched", engine)
+    _to_sql(layers["features"], "device_daily", "features", engine)
+    _to_sql(layers["specs"], "model_specs", "enriched", engine)
+    _to_sql(layers["weather"], "weather_daily", "enriched", engine)
+    _to_sql(layers["metric_dictionary"], "metric_dictionary", "enriched", engine)
+    _to_sql(layers["enriched"], "device_daily", "enriched", engine)
     logger.info("DB layers written: cleaned=%s features=%s enriched=%s", len(cleaned), len(layers["features"]), len(layers["enriched"]))
 
 
-def run_etl(skip_db: bool = False, dataset: str = DATASET) -> pd.DataFrame:
-    files = ensure_cmapss_files()
-    path = files[TRAIN_NAME]
-    meta = file_metadata(path)
-    raw = load_raw_txt(path)
-
+def run_etl(skip_db: bool = False, regenerate: bool = False) -> pd.DataFrame:
+    paths = ensure_raw_files(force=regenerate)
     if skip_db:
-        layers = build_layers(raw, dataset)
+        raw = {"inventory": read_raw_file("inventory", paths["inventory"])}
+        for ds in DATASETS:
+            raw[f"telemetry_{ds}"] = read_raw_file("telemetry", paths[f"telemetry_{ds}"])
+            raw[f"tickets_{ds}"] = read_raw_file("tickets", paths[f"tickets_{ds}"])
+        layers = build_layers(raw)
         export_local(layers)
         logger.warning("skip_db=True: layers written only to data/processed")
         return layers["enriched"]
@@ -239,29 +304,32 @@ def run_etl(skip_db: bool = False, dataset: str = DATASET) -> pd.DataFrame:
 
     engine = get_engine()
     apply_schema(engine)
-    batch_id = load_raw_layer(engine, raw, meta, dataset)
-    load_raw_layer(engine, load_raw_txt(files[TEST_NAME]), file_metadata(files[TEST_NAME]), OPS_DATASET)
-    load_rul_truth_layer(engine, load_rul_truth(files[RUL_NAME]), file_metadata(files[RUL_NAME]))
-    layers = build_layers(read_raw_batch(engine, batch_id), dataset)
+    batch_ids = {"inventory": load_raw(engine, "inventory", paths["inventory"])}
+    for ds in DATASETS:
+        batch_ids[f"telemetry_{ds}"] = load_raw(engine, "telemetry", paths[f"telemetry_{ds}"], ds)
+        batch_ids[f"tickets_{ds}"] = load_raw(engine, "tickets", paths[f"tickets_{ds}"], ds)
+    raw = {key: read_raw_batch(engine, key.split("_")[0], batch_id) for key, batch_id in batch_ids.items()}
+    layers = build_layers(raw)
     export_local(layers)
 
     run_id = f"{pd.Timestamp.now('UTC'):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
-    write_db_layers(engine, layers, batch_id, run_id, dataset)
+    write_db_layers(engine, layers, batch_ids, run_id)
 
     store = OfflineFeatureStore(engine)
     store.register_features()
-    store.backfill(dataset)
+    store.backfill()
     with engine.begin() as conn:
         conn.execute(text("SELECT mart.refresh_all()"))
-    logger.info("ETL run %s finished (raw batch %s)", run_id, batch_id)
+    logger.info("ETL run %s finished (raw batches %s)", run_id, batch_ids)
     return layers["enriched"]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run PdM ETL pipeline")
-    parser.add_argument("--skip-db", action="store_true", help="Only build local files in data/processed")
+    parser = argparse.ArgumentParser(description="Run the switch fleet ETL pipeline")
+    parser.add_argument("--skip-db", action="store_true", help="only build local files in data/processed")
+    parser.add_argument("--regenerate", action="store_true", help="regenerate the synthetic raw files")
     args = parser.parse_args()
-    run_etl(skip_db=args.skip_db)
+    run_etl(skip_db=args.skip_db, regenerate=args.regenerate)
 
 
 if __name__ == "__main__":
