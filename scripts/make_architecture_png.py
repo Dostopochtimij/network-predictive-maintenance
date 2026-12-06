@@ -52,38 +52,38 @@ def main() -> None:
     ax.set_xlim(0, 17.5)
     ax.set_ylim(0, 10)
     ax.axis("off")
-    ax.set_title("Predictive Maintenance (NASA C-MAPSS FD001): архитектура решения", fontsize=15, weight="bold", pad=10)
+    ax.set_title("Предиктивное обслуживание коммутаторов D-Link DES / TP-Link T: архитектура решения", fontsize=15, weight="bold", pad=10)
 
     for x, title, color in LANES:
         ax.add_patch(FancyBboxPatch((x, 1.2), LANE_W, 8.3, boxstyle="round,pad=0.02,rounding_size=0.1", lw=0, fc=color))
         ax.text(x + LANE_W / 2, 9.3, title, ha="center", va="center", fontsize=10, weight="bold", color="#334E68")
 
     # 1. Sources
-    box(ax, 0.4, 7.2, 2.8, 1.7, "NASA C-MAPSS FD001", "train_FD001: 100 двигателей\ndo отказа (run-to-failure)\ntest_FD001 + RUL_FD001:\nпарк в эксплуатации".replace("do", "до"))
-    box(ax, 0.4, 5.2, 2.8, 1.5, "catalog.data.gov", "web scraping (requests + BS4)\nописание FD001–FD004,\nretry + fallback-снимок")
-    box(ax, 0.4, 2.9, 2.8, 1.8, "Поток показаний", "эксплуатационный парк\nиз БД (FD001_OPS)\n→ JSON-сообщения\nschema_version=1")
+    box(ax, 0.4, 7.2, 2.8, 1.7, "Парк коммутаторов", "NetBox: инвентарь 588 устр.\nполлер SNMP/syslog: сутки\nservice desk: заявки\n(синтетический генератор)")
+    box(ax, 0.4, 5.2, 2.8, 1.5, "Веб-источники", "dlink.ru, tp-link.com: T_max,\nMTBF, вентилятор (scraping)\nOpen-Meteo: жара, грозы")
+    box(ax, 0.4, 2.9, 2.8, 1.8, "Поток телеметрии", "январь 2026 (OPS) из RAW\n→ JSON-сообщения\nschema_version=2\n+ битые сообщения (тест DLQ)")
 
     # 2. Processing
-    box(ax, 3.7, 6.6, 2.8, 2.3, "ETL pipeline", "md5 → load_batches\nочистка (6 шагов, журнал)\nкачество (5 измерений)\nFE: окна, дельты, 4 индекса\nздоровья → backfill FS")
-    box(ax, 3.7, 4.3, 2.8, 1.8, "Kafka producer", "ключ = entity_id\nпартиция = crc32 % 3\nacks=all, idempotence, lz4\nretry + журнал отказов")
-    box(ax, 3.7, 1.5, 2.8, 2.3, "Kafka (KRaft)", "sensor.readings ×3 партиции\nsensor.readings.dlq\nmaintenance.alerts\n\nconsumer group ×N:\ncommit после PG + Redis", fc="#F7FBFF")
+    box(ax, 3.7, 6.6, 2.8, 2.3, "ETL pipeline", "md5 → load_batches\nочистка (13 шагов, журнал)\nкачество (5 измерений)\nFE: окна 7/30 сут, тренды,\n4 индекса здоровья, аномалии")
+    box(ax, 3.7, 4.3, 2.8, 1.8, "Kafka producer", "ключ = SW-xxxx\nпартиция = crc32 % 3\nacks=all, idempotence, lz4\nretry + журнал отказов")
+    box(ax, 3.7, 1.5, 2.8, 2.3, "Kafka (KRaft)", "switch.telemetry ×3 партиции\nswitch.telemetry.dlq\nnoc.alerts\n\nconsumer group ×N:\ncommit после PG + Redis", fc="#F7FBFF")
 
     # 3. Storage
-    box(ax, 7.2, 4.4, 2.8, 4.5, "PostgreSQL", "raw — immutable (триггеры)\n+ load_batches, RUL truth\ncleaned — + cleaning_log,\nquality_report\nfeatures — RUL, target\nenriched — HI подсистем,\nсправочник, data.gov\nfeature_store — реестр,\nоффлайн-таблица, SQL backfill\nmart — matview состояния\nпарка + KPI")
-    box(ax, 7.2, 1.5, 2.8, 2.4, "Redis (online FS)", "pdm:features:{id} — вектор\n32 признаков, TTL 7 дней\npdm:history:{id} — 5\nпоследних показаний\npdm:stream:stats")
+    box(ax, 7.2, 4.4, 2.8, 4.5, "PostgreSQL", "raw — immutable (триггеры)\nинвентарь, телеметрия, заявки\ncleaned — + cleaning_log,\nquality_report\nfeatures — метка, окна\nenriched — даташиты, погода,\nиндексы здоровья, аномалии\nfeature_store — реестр,\nустройство × дата, backfill\nmart — matview состояния\nпарка, AFR, опережение")
+    box(ax, 7.2, 1.5, 2.8, 2.4, "Redis (online FS)", "pdm:features:{id} — вектор\n41 признака\npdm:history:{id} — 36 суток\npdm:device / pdm:weather\npdm:stream:stats, alert:last")
 
     # 4. ML
-    box(ax, 10.7, 6.6, 2.8, 2.3, "Обучение", "split по unit_id 80/20\nGroupKFold(5), RandomizedSearch\nLR · RF · LightGBM · MLP\nпорог по OOF: min cost\nFN:FP = 10:1")
-    box(ax, 10.7, 4.2, 2.8, 1.9, "Оценка", "H1–H4: bootstrap, McNemar,\nMann-Whitney; A/B план\nи офлайн-прокси; парк\ntest_FD001; latency")
+    box(ax, 10.7, 6.6, 2.8, 2.3, "Обучение", "split по device_id 80/20\nGroupKFold(5), RandomizedSearch\nLR · RF · LightGBM · MLP\nпорог по OOF: Recall/FPR,\nзатем min cost FN:FP = 10:1")
+    box(ax, 10.7, 4.2, 2.8, 1.9, "Оценка", "H1–H4: bootstrap, McNemar,\nMann-Whitney; A/B против\nправила аномалий; январь\n2026 out-of-time; latency")
     box(ax, 10.7, 1.5, 2.8, 2.2, "Артефакты модели", "final_model.joblib (+ порог)\nbaseline_model.joblib\ntraining_profile.json (PSI)\nreference_stats.json\nrequirements-model.txt")
 
     # 5. Serving & monitoring
-    box(ax, 14.2, 5.6, 2.8, 3.3, "FastAPI", "POST /predict (entity | вектор)\nPOST /predict/reading\nPOST /predict/batch\nGET /features/{entity_id}\nGET /model/info, /health\nPydantic: диапазоны,\nextra=forbid, no NaN")
-    box(ax, 14.2, 1.5, 2.8, 3.6, "Мониторинг", "/monitoring/metrics:\nlatency p50/p95/p99,\nalert rate, ошибки, поток\n/monitoring/drift: PSI\nпо окну 1000 запросов\nmart KPI: lead time\nalerts → обслуживание")
+    box(ax, 14.2, 5.6, 2.8, 3.3, "FastAPI", "POST /predict (entity | вектор)\nPOST /predict/reading\nPOST /predict/batch\nGET /fleet/top-risk\nGET /features/{entity_id}\nPydantic: диапазоны,\nextra=forbid, no NaN")
+    box(ax, 14.2, 1.5, 2.8, 3.6, "Мониторинг", "/monitoring/metrics:\nlatency p50/p95/p99,\nalert rate, ошибки, поток\n/monitoring/drift: PSI\nпо окну 1000 запросов\nmart: AFR, опережение\nalerts → NOC (подсистема)")
 
     # arrows: sources -> processing
     arrow(ax, (3.2, 8.0), (3.7, 7.9), "файлы")
-    arrow(ax, (3.2, 5.95), (3.7, 6.9), "HTML")
+    arrow(ax, (3.2, 5.95), (3.7, 6.9), "HTML/API")
     arrow(ax, (3.2, 3.8), (3.7, 4.9))
     # processing -> storage
     arrow(ax, (6.5, 7.6), (7.2, 7.6), "слои")
@@ -102,7 +102,7 @@ def main() -> None:
     route(ax, [(10.0, 3.82), (13.7, 3.82), (13.7, 6.3), (14.2, 6.3)], "онлайн-признаки", label_at=0)
     arrow(ax, (15.6, 5.6), (15.6, 5.1), "метрики")
     arrow(ax, (3.7, 2.0), (3.2, 2.0), color="#C53030")
-    ax.text(1.8, 2.0, "alerts → служба ТО", ha="center", va="center", fontsize=7.2, color="#C53030", weight="bold")
+    ax.text(1.8, 2.0, "alerts → NOC, выезд", ha="center", va="center", fontsize=7.2, color="#C53030", weight="bold")
 
     ax.add_patch(FancyBboxPatch((0.2, 0.15), 17.0, 0.75, boxstyle="round,pad=0.02,rounding_size=0.08", lw=1.2, ec="#486581", fc="#F0F4F8"))
     ax.text(8.7, 0.52, "Docker Compose: postgres · redis · kafka · api (healthcheck) | profile pipeline: etl · trainer · materialize | "

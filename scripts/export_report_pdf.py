@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -74,8 +75,27 @@ def html_to_pdf(html_path: Path, pdf_path: Path) -> int:
     return len(PdfReader(str(pdf_path)).pages)
 
 
+LIST_ITEM = re.compile(r"^\s*([-*]|\d+\.)\s")
+
+
+def normalize_lists(text: str) -> str:
+    """Adapt CommonMark-style lists to Python-Markdown: a blank line before a list that follows a
+    paragraph, and 4-space indentation for nested items and continuation lines."""
+    out: list[str] = []
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        if 0 < indent < 4 and line.strip():
+            line = " " * 4 + line.lstrip(" ")
+        prev = out[-1] if out else ""
+        if LIST_ITEM.match(line) and prev.strip() and not LIST_ITEM.match(prev) and not prev.startswith("|"):
+            out.append("")
+        out.append(line)
+    return "\n".join(out)
+
+
 def render_markdown(md_path: Path, title: str, css: str) -> str:
-    body = markdown.markdown(md_path.read_text(encoding="utf-8"), extensions=["tables", "sane_lists"])
+    source = normalize_lists(md_path.read_text(encoding="utf-8"))
+    body = markdown.markdown(source, extensions=["tables", "sane_lists", "nl2br"])
     base = md_path.parent.resolve().as_uri() + "/"
     return f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><base href="{base}"><title>{title}</title>
