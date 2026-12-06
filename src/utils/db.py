@@ -5,10 +5,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from src.utils.config import PROJECT_ROOT, settings
+
+SCHEMA_SCRIPTS = ("sql/schema.sql", "sql/layers.sql")
 
 
 def get_engine(url: str | None = None) -> Engine:
@@ -23,15 +25,20 @@ def engine_connect(url: str | None = None):
 
 
 def run_sql_file(engine: Engine, relative_path: str) -> None:
-    path = PROJECT_ROOT / relative_path
-    sql = path.read_text(encoding="utf-8")
-    with engine.begin() as conn:
-        conn.execute(text(sql))
+    """Execute a multi-statement SQL script (PL/pgSQL bodies, format('%I') etc.) without parameter parsing."""
+    sql = (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    raw = engine.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(sql)
+        raw.commit()
+    finally:
+        raw.close()
 
 
 def apply_schema(engine: Engine | None = None) -> None:
     eng = engine or get_engine()
-    for script in ("sql/schema.sql", "sql/layers.sql"):
+    for script in SCHEMA_SCRIPTS:
         run_sql_file(eng, script)
 
 

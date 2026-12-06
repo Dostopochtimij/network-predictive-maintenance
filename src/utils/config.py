@@ -30,11 +30,13 @@ class Settings(BaseSettings):
     kafka_bootstrap_servers: str = "localhost:9092"
     kafka_topic: str = "sensor.readings"
     kafka_group_id: str = "pdm-feature-consumers"
+    kafka_dlq_topic: str = "sensor.readings.dlq"
+    kafka_alerts_topic: str = "maintenance.alerts"
+    kafka_partitions: int = 3
 
     model_path: str = "models/final_model.joblib"
-    preprocessor_path: str = "models/preprocessor.joblib"
+    baseline_model_path: str = "models/baseline_model.joblib"
     failure_horizon: int = 7
-    inference_threshold: float = 0.35
 
     api_host: str = "0.0.0.0"
     api_port: int = 8000

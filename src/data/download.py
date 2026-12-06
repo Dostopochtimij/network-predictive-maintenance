@@ -1,4 +1,4 @@
-"""Download NASA C-MAPSS FD001 train file into data/raw."""
+"""Download NASA C-MAPSS FD001 files (train, test, RUL ground truth) into data/raw."""
 
 from __future__ import annotations
 
@@ -11,97 +11,59 @@ from src.utils.config import PROJECT_ROOT
 
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
 TRAIN_NAME = "train_FD001.txt"
+TEST_NAME = "test_FD001.txt"
+RUL_NAME = "RUL_FD001.txt"
+FD001_FILES = (TRAIN_NAME, TEST_NAME, RUL_NAME)
 
-# Public mirrors of C-MAPSS (Prognostics Data Repository packaging)
-MIRRORS = [
-    "https://ti.arc.nasa.gov/c/6/",
-    "https://github.com/ashishpatel26/Predictive_Maintenance_using_Machine-Learning_Microsoft_Casestudy/raw/master/Dataset/CMAPSSData.zip",
-    "https://raw.githubusercontent.com/LahiruJayasinghe/RUL-Net/master/CMAPSSData/train_FD001.txt",
+# Official NASA distribution: data.gov catalog downloadURL, then the PCoE S3 archive.
+ARCHIVES = [
+    "https://data.nasa.gov/docs/legacy/CMAPSSData.zip",
+    "https://phm-datasets.s3.amazonaws.com/NASA/6.+Turbofan+Engine+Degradation+Simulation+Data+Set.zip",
 ]
 
 
-def _download_bytes(url: str, timeout: int = 120) -> bytes:
+def _download_bytes(url: str, timeout: int = 180) -> bytes:
     req = Request(url, headers={"User-Agent": "pdm-final-task/1.0"})
     with urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
-def _extract_train_from_zip(data: bytes, dest: Path) -> bool:
+def _extract(data: bytes, names: tuple[str, ...], dest_dir: Path) -> set[str]:
+    """Extract the requested files; the PCoE archive nests CMAPSSData.zip inside."""
+    found: set[str] = set()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        candidates = [n for n in zf.namelist() if n.endswith(TRAIN_NAME)]
-        if not candidates:
-            return False
-        with zf.open(candidates[0]) as src, open(dest, "wb") as out:
-            out.write(src.read())
-    return True
+        for member in zf.namelist():
+            name = Path(member).name
+            if name in names:
+                (dest_dir / name).write_bytes(zf.read(member))
+                found.add(name)
+        for nested in (m for m in zf.namelist() if m.lower().endswith(".zip")):
+            if found >= set(names):
+                break
+            found |= _extract(zf.read(nested), names, dest_dir)
+    return found
+
+
+def ensure_cmapss_files(names: tuple[str, ...] = FD001_FILES, force: bool = False) -> dict[str, Path]:
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    missing = tuple(n for n in names if force or not (RAW_DIR / n).exists() or (RAW_DIR / n).stat().st_size == 0)
+    errors = []
+    for url in ARCHIVES if missing else []:
+        try:
+            missing = tuple(set(missing) - _extract(_download_bytes(url), missing, RAW_DIR))
+            if not missing:
+                break
+        except Exception as exc:  # noqa: BLE001 - try the next source
+            errors.append(f"{url}: {exc}")
+    if missing:
+        raise FileNotFoundError(f"C-MAPSS files {missing} not found locally and could not be downloaded: {errors}")
+    return {n: RAW_DIR / n for n in names}
 
 
 def ensure_cmapss_fd001(force: bool = False) -> Path:
-    """Ensure train_FD001.txt exists under data/raw. Returns path."""
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    dest = RAW_DIR / TRAIN_NAME
-    if dest.exists() and not force and dest.stat().st_size > 1000:
-        return dest
-
-    last_error: Exception | None = None
-    for url in MIRRORS:
-        try:
-            payload = _download_bytes(url)
-            if url.endswith(".txt") or TRAIN_NAME in url:
-                # Direct file
-                text = payload.decode("utf-8", errors="ignore")
-                if "\n" in text and len(text.splitlines()) > 100:
-                    dest.write_bytes(payload)
-                    return dest
-            if payload[:2] == b"PK":
-                if _extract_train_from_zip(payload, dest):
-                    return dest
-            # NASA c/6 often redirects to zip
-            if _extract_train_from_zip(payload, dest):
-                return dest
-        except Exception as exc:  # noqa: BLE001 - try next mirror
-            last_error = exc
-            continue
-
-    # Fallback: synthesize a small but structurally valid FD001-like sample
-    # so the pipeline remains runnable offline. Marked in samples/.
-    sample = _synthesize_fd001_like(n_units=20, min_cycles=80, max_cycles=150)
-    dest.write_text(sample, encoding="utf-8")
-    (PROJECT_ROOT / "data" / "samples" / "SYNTHETIC_NOTE.txt").write_text(
-        "train_FD001.txt was synthesized because mirrors were unreachable.\n"
-        f"Last error: {last_error}\n"
-        "Replace with official NASA C-MAPSS train_FD001.txt for final submission.\n",
-        encoding="utf-8",
-    )
-    return dest
-
-
-def _synthesize_fd001_like(n_units: int, min_cycles: int, max_cycles: int) -> str:
-    """Generate space-separated C-MAPSS-like rows for local smoke tests."""
-    import math
-    import random
-
-    rng = random.Random(42)
-    lines: list[str] = []
-    for unit in range(1, n_units + 1):
-        life = rng.randint(min_cycles, max_cycles)
-        for cycle in range(1, life + 1):
-            progress = cycle / life
-            wear = progress**2
-            op1 = 0.0 + rng.uniform(-0.002, 0.002)
-            op2 = 0.0000 + rng.uniform(-0.0002, 0.0002)
-            op3 = 100.0
-            sensors = []
-            for i in range(1, 22):
-                base = 500 + i * 3
-                noise = rng.gauss(0, 1 + 2 * wear)
-                trend = 10 * wear * math.sin(i)
-                sensors.append(base + trend + noise)
-            row = [unit, cycle, op1, op2, op3, *sensors]
-            lines.append(" ".join(f"{v:.6f}" if isinstance(v, float) else str(v) for v in row))
-    return "\n".join(lines) + "\n"
+    return ensure_cmapss_files((TRAIN_NAME,), force=force)[TRAIN_NAME]
 
 
 if __name__ == "__main__":
-    path = ensure_cmapss_fd001()
-    print(f"Dataset ready: {path} ({path.stat().st_size} bytes)")
+    for name, path in ensure_cmapss_files().items():
+        print(f"{name}: {path} ({path.stat().st_size} bytes)")
