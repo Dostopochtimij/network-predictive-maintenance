@@ -1,78 +1,130 @@
 from __future__ import annotations
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.data.columns import BASE_SENSORS, FEATURE_COLUMNS, REFERENCE_COLUMNS
-from src.data.features import compute_features
+from src.data.columns import FEATURE_COLUMNS, HISTORY_WINDOW, METRICS
 from src.feature_store import enrichment
 from src.feature_store.offline import entity_id_for, feature_transformation
+from src.feature_store.online import UnknownDeviceError
 
 
-def _readings(cleaned_df, unit=1, upto=12):
-    return cleaned_df[(cleaned_df["unit_id"] == unit) & (cleaned_df["cycle"] <= upto)].sort_values("cycle")
+def _device_readings(layers, device_id=None, upto=None):
+    hist = layers["cleaned"][layers["cleaned"]["dataset"] == "HIST"]
+    device_id = device_id or int(hist["device_id"].iloc[0])
+    rows = hist[hist["device_id"] == device_id].sort_values("obs_date")
+    if upto:
+        rows = rows.head(upto)
+    return device_id, [{"obs_date": str(r["obs_date"]), **{m: None if pd.isna(r[m]) else r[m] for m in METRICS}} for r in rows.to_dict(orient="records")]
 
 
-def test_online_push_matches_batch_features(online_store, cleaned_df, reference):
-    """The streaming path (Redis history of 5 readings) reproduces the batch features exactly."""
-    rows = _readings(cleaned_df)
-    vector = None
-    for rec in rows.to_dict(orient="records"):
-        vector = online_store.push_reading("FD001:1", rec)
-    batch = compute_features(rows, reference=reference).iloc[-1]
-    for col in FEATURE_COLUMNS:
-        assert vector[col] == pytest.approx(batch[col], rel=1e-9, abs=1e-9)
-    assert len(online_store.history("FD001:1")) == 5
-    record = online_store.get_record("FD001:1")
-    assert record["event_cycle"] == 12 and "updated_at" in record
+def test_online_push_keeps_bounded_history(online_store, layers):
+    device_id, readings = _device_readings(layers, upto=HISTORY_WINDOW + 10)
+    eid = entity_id_for(device_id)
+    for rec in readings:
+        vector = online_store.push_reading(eid, rec)
+    assert set(vector) == set(FEATURE_COLUMNS)
+    assert len(online_store.history(eid)) == HISTORY_WINDOW
+    record = online_store.get_record(eid)
+    assert record["event_date"] == readings[-1]["obs_date"] and "updated_at" in record
 
 
-def test_online_push_rejects_duplicates(online_store, cleaned_df):
-    rec = _readings(cleaned_df, upto=1).iloc[0].to_dict()
-    assert online_store.push_reading("FD001:2", rec) is not None
-    assert online_store.push_reading("FD001:2", rec) is None
+def test_online_push_rejects_duplicates_and_unknown(online_store, layers):
+    device_id, readings = _device_readings(layers, upto=2)
+    eid = entity_id_for(device_id)
+    assert online_store.push_reading(eid, readings[1]) is not None
+    assert online_store.push_reading(eid, readings[1]) is None  # same date: redelivery
+    assert online_store.push_reading(eid, readings[0]) is None  # older date: out of order
+    with pytest.raises(UnknownDeviceError):
+        online_store.push_reading("SW-9999", readings[0])
 
 
-def test_online_set_get_and_ping(online_store, fake_redis):
-    online_store.set_features("E:1", {"sensor_2": 1.0, "not_a_feature": 5, "sensor_3": None}, event_cycle=3)
-    assert online_store.get_features("E:1") == {"sensor_2": 1.0}
+def test_online_set_get_scan_and_ping(online_store, fake_redis):
+    online_store.set_features("SW-0001", {"reboots_7d": 1.0, "not_a_feature": 5, "cpu_avg_pct": None}, event_date="2026-01-03")
+    assert online_store.get_features("SW-0001") == {"reboots_7d": 1.0}
+    assert online_store.get_record("SW-0001")["event_date"] == "2026-01-03"
     assert online_store.get_features("missing") == {}
+    assert "SW-0001" in online_store.all_records()
     assert online_store.ping()
     fake_redis.alive = False
     assert not online_store.ping()
 
 
-def test_offline_helpers():
-    assert entity_id_for(7) == "FD001:7"
-    layers = {feature_transformation(c)[0] for c in FEATURE_COLUMNS}
-    assert layers == {"cleaned", "features", "enriched"}
+def test_online_weather_cache(online_store, layers):
+    weather = online_store.weather()
+    thunder_days = layers["weather"].loc[layers["weather"]["thunderstorm"].astype(bool), "date"]
+    assert len(weather) == len(layers["weather"])
+    assert weather[thunder_days.iloc[0]][1] == 1.0  # thunder_3d on a thunderstorm day
 
 
-def test_parse_catalog_description():
-    rows = enrichment.parse_dataset_blocks(enrichment.FALLBACK_DESCRIPTION)
-    by_ds = {r["dataset"]: r for r in rows}
-    assert set(by_ds) == {"FD001", "FD002", "FD003", "FD004"}
-    assert by_ds["FD001"]["fleet_train_units"] == 100 and by_ds["FD001"]["n_conditions"] == 1
-    assert by_ds["FD004"]["n_fault_modes"] == 2 and "Fan" in by_ds["FD004"]["fault_modes"]
+def test_offline_registry_metadata():
+    assert entity_id_for(7) == "SW-0007"
+    groups = {feature_transformation(c)[0] for c in FEATURE_COLUMNS}
+    assert groups == {"current", "rolling_7d", "long_window", "device", "web_enrichment", "health_index", "anomaly"}
+    assert {feature_transformation(c)[1] for c in FEATURE_COLUMNS} == {"cleaned", "features", "enriched"}
+    with pytest.raises(KeyError):
+        feature_transformation("unknown_feature")
+
+
+SPEC_HTML = """
+<html><body><h1>DES-3200-28</h1>
+<table>
+<tr><td>Рабочая температура</td><td>от 0 до 50 ˚C</td></tr>
+<tr><td>MTBF</td><td>668 867 часов</td></tr>
+<tr><td>Максимальная потребляемая мощность</td><td>13,6 Вт</td></tr>
+<tr><td>Уровень шума</td><td>0 дБ</td></tr>
+<tr><td>Функции</td><td>Диагностика кабеля, DDM</td></tr>
+</table></body></html>
+"""
+
+
+def test_parse_spec_page():
+    spec = enrichment.parse_spec_page(SPEC_HTML)
+    assert spec["spec_temp_min_c"] == 0 and spec["spec_temp_max_c"] == 50
+    assert spec["mtbf_hours"] == 668867 and spec["power_w"] == pytest.approx(13.6)
+    assert spec["fanless"] and spec["cable_diag"] and spec["ddm"]
+    fans = enrichment.parse_spec_page("<p>Operating Temperature 0℃~40℃ Fan Quantity 2 Power Consumption 63 W</p>")
+    assert fans["spec_temp_max_c"] == 40 and not fans["fanless"] and fans["power_w"] == 63.0
+
+
+class _Resp:
+    def __init__(self, text="", payload=None):
+        self.text = text
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        return None
 
 
 def test_scrape_success_and_fallback(monkeypatch):
-    html = (
-        "<table><tr><th>description</th><td>" + enrichment.FALLBACK_DESCRIPTION.replace("\n", " ") + "</td></tr>"
-        '<tr><th>publisher</th><td>{"name": "PCoE"}</td></tr><tr><th>modified</th><td>2025-05-29</td></tr></table>'
-    )
-    monkeypatch.setattr(enrichment, "_fetch", lambda url, timeout: html)
-    scraped = enrichment.scrape_dataset_reference()
-    assert (scraped["enrichment_source"] == "scraped").all() and scraped["catalog_modified"].iloc[0] == "2025-05-29"
+    monkeypatch.setattr(enrichment, "_fetch", lambda url, timeout=20, **kw: _Resp(SPEC_HTML))
+    scraped = enrichment.scrape_model_specs()
+    with_url = scraped[scraped["source_url"].notna()]
+    assert (with_url["enrichment_source"] == "scraped").all()
+    assert (scraped.loc[scraped["source_url"].isna(), "enrichment_source"] == "estimate_discontinued").all()
 
-    def boom(url, timeout):
+    def boom(*args, **kwargs):
         raise ConnectionError("offline")
 
     monkeypatch.setattr(enrichment, "_fetch", boom)
-    fallback = enrichment.scrape_dataset_reference()
-    assert (fallback["enrichment_source"] == "fallback_snapshot").all() and len(fallback) == 4
-    assert enrichment.scrape_dataset_metadata()["dataset"] == "FD001"
+    fallback = enrichment.scrape_model_specs()
+    assert set(fallback["enrichment_source"]) <= {"fallback_snapshot", "estimate_discontinued"}
+    weather = enrichment.weather_reference(date(2025, 7, 1), date(2025, 7, 31))
+    assert len(weather) == 31 and (weather["enrichment_source"] == "fallback_snapshot").all()
+
+
+def test_fetch_weather_parses_api(monkeypatch):
+    payload = {"daily": {"time": ["2025-07-01", "2025-07-02"], "temperature_2m_max": [30.1, 25.0], "temperature_2m_min": [18.0, 15.0],
+                         "precipitation_sum": [12.0, 0.0], "wind_gusts_10m_max": [60.0, 20.0], "weather_code": [95, 3]}}
+    monkeypatch.setattr(enrichment, "_fetch", lambda url, timeout=60, params=None: _Resp(payload=payload))
+    weather = enrichment.fetch_weather(date(2025, 7, 1), date(2025, 7, 2))
+    assert weather["thunderstorm"].tolist() == [True, False] and weather["temp_max_c"].iloc[0] == 30.1
 
 
 def test_fetch_retries(monkeypatch):
@@ -80,73 +132,55 @@ def test_fetch_retries(monkeypatch):
 
     calls = {"n": 0}
 
-    class Resp:
-        text = "ok"
-
-        def raise_for_status(self):
-            return None
-
     def flaky(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] < 2:
             raise requests.ConnectionError("reset")
-        return Resp()
+        return _Resp("ok")
 
     monkeypatch.setattr(enrichment.requests, "get", flaky)
     monkeypatch.setattr(enrichment.time, "sleep", lambda s: None)
-    assert enrichment._fetch("http://x", 1) == "ok" and calls["n"] == 2
+    assert enrichment._fetch("http://x", 1).text == "ok" and calls["n"] == 2
 
 
-def test_build_layers_offline(raw_df, monkeypatch):
+def test_build_layers_contract(layers, raw):
     from src import etl_pipeline
 
-    monkeypatch.setattr(enrichment, "_fetch", lambda url, timeout: (_ for _ in ()).throw(ConnectionError("offline")))
-    layers = etl_pipeline.build_layers(raw_df)
     enriched = layers["enriched"]
     assert list(enriched.columns) == etl_pipeline.ENRICHED_COLUMNS
-    assert enriched[REFERENCE_COLUMNS].notna().all().all()
-    assert len(layers["features"]) == len(raw_df)
-    assert set(layers["quality"]["layer"]) == {"raw", "cleaned"}
-    dictionary = layers["sensor_dictionary"].set_index("sensor")
-    assert dictionary["selected"].sum() == len(BASE_SENSORS)
-    assert "constant" in dictionary.loc["sensor_1", "selection_note"]
-    assert "collinear" in dictionary.loc["sensor_14", "selection_note"]
-    assert np.isfinite(enriched[FEATURE_COLUMNS].to_numpy()).all()
+    assert list(layers["features"].columns) == etl_pipeline.FEATURES_LAYER_COLUMNS
+    assert np.isfinite(enriched[FEATURE_COLUMNS].to_numpy(dtype=float)).all()
+    assert len(layers["cleaned"]) < len(raw["telemetry_HIST"]) + len(raw["telemetry_OPS"])  # duplicates removed
+    dictionary = layers["metric_dictionary"].set_index("metric")
+    assert set(dictionary.index) == set(METRICS)
+    assert "collinear" in dictionary.loc["temp_c", "selection_note"]
+    assert set(layers["cleaning_log"]["table_name"]) == {"device_inventory", "failure_tickets", "switch_telemetry"}
+
+
+def test_export_local(layers, tmp_path, monkeypatch):
+    from src import etl_pipeline
+
+    monkeypatch.setattr(etl_pipeline, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(etl_pipeline, "save_reference_stats", lambda stats: None)
+    out = etl_pipeline.export_local(layers)
+    assert out.exists() and (tmp_path / "failure_tickets.csv").exists() and (tmp_path / "weather.csv").exists()
+    assert len(pd.read_parquet(out)) == len(layers["enriched"])
 
 
 def test_file_metadata(tmp_path):
     from src.etl_pipeline import file_metadata
 
-    path = tmp_path / "f.txt"
-    path.write_text("1 2\n3 4\n\n")
+    path = tmp_path / "f.csv"
+    path.write_text("a,b\n1,2\n3,4\n\n")
     meta = file_metadata(path)
-    assert meta["row_count"] == 2 and len(meta["file_md5"]) == 32 and meta["source_file"] == "f.txt"
+    assert meta["row_count"] == 2 and len(meta["file_md5"]) == 32 and meta["source_file"] == "f.csv"
 
 
-def test_download_uses_local_files(tmp_path, monkeypatch):
-    from src.data import download
+def test_simulator_failure_mechanisms():
+    from src.data.simulator import simulate_fleet
 
-    monkeypatch.setattr(download, "RAW_DIR", tmp_path)
-    (tmp_path / "train_FD001.txt").write_text("1 1 0\n")
-    assert download.ensure_cmapss_fd001() == tmp_path / "train_FD001.txt"
-    monkeypatch.setattr(download, "_download_bytes", lambda url, timeout=180: (_ for _ in ()).throw(OSError("no network")))
-    with pytest.raises(FileNotFoundError):
-        download.ensure_cmapss_files(("test_FD001.txt",))
-
-
-def test_download_extracts_nested_zip(tmp_path, monkeypatch):
-    import io
-    import zipfile
-
-    from src.data import download
-
-    inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w") as zf:
-        zf.writestr("CMAPSSData/RUL_FD001.txt", "112\n98\n")
-    outer = io.BytesIO()
-    with zipfile.ZipFile(outer, "w") as zf:
-        zf.writestr("CMAPSSData.zip", inner.getvalue())
-    monkeypatch.setattr(download, "RAW_DIR", tmp_path)
-    monkeypatch.setattr(download, "_download_bytes", lambda url, timeout=180: outer.getvalue())
-    paths = download.ensure_cmapss_files(("RUL_FD001.txt",))
-    assert pd.read_csv(paths["RUL_FD001.txt"], header=None).iloc[0, 0] == 112
+    data = simulate_fleet(n_sites=25, seed=3)
+    tickets, tel = data["tickets"], data["telemetry"]
+    assert set(tickets["true_mode"]) <= {"psu", "thermal", "port_surge", "optics", "sudden"}
+    assert tel.duplicated(["device_id", "obs_date"]).sum() == 0
+    assert tel["obs_date"].min() == date(2025, 1, 1) or str(tel["obs_date"].min()) == "2025-01-01"

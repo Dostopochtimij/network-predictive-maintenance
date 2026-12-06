@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.data.columns import BASE_SENSORS
-from src.data.quality import profile_dataframe, validate_reading
+from src.data.columns import METRIC_RANGES, METRICS
+from src.data.quality import profile_dataframe, repair_reading, validate_reading
 from src.models import stats
 from src.models.metrics import (
     classification_report_dict,
@@ -18,35 +18,41 @@ from src.monitoring.drift import build_profile, drift_report, drift_status, psi
 
 
 def _reading(**overrides):
-    base = {"unit_id": 1, "cycle": 10, "entity_id": "FD001_OPS:1"}
-    from src.data.quality import SENSOR_RANGES
-
-    base.update({s: (SENSOR_RANGES[s][0] + SENSOR_RANGES[s][1]) / 2 for s in BASE_SENSORS})
+    base = {"device_id": 17, "obs_date": "2026-01-15", "entity_id": "SW-0017"}
+    base.update({m: (METRIC_RANGES[m][0] + METRIC_RANGES[m][1]) / 2 for m in METRICS})
     base.update(overrides)
     return base
 
 
-def test_profile_clean_data_is_perfect(cleaned_df):
-    scores = profile_dataframe(cleaned_df)
-    assert scores["overall"] == 100.0
+def test_profile_cleaned_layer(layers):
+    hist = layers["cleaned"][layers["cleaned"]["dataset"] == "HIST"]
+    scores = profile_dataframe(hist)
+    assert scores["completeness"] == scores["uniqueness"] == scores["validity"] == 100.0
+    assert 0 < scores["overall"] <= 100
 
 
-def test_profile_detects_problems(cleaned_df):
-    broken = cleaned_df.copy()
-    broken.loc[0, "sensor_2"] = np.nan
-    broken.loc[1, "sensor_3"] = 0.0
-    broken = pd.concat([broken, broken.iloc[[5]]])
-    scores = profile_dataframe(broken)
-    assert scores["completeness"] < 100 and scores["validity"] < 100 and scores["uniqueness"] < 100
+def test_profile_detects_problems(layers, raw):
+    clean = profile_dataframe(layers["cleaned"][layers["cleaned"]["dataset"] == "HIST"])
+    dirty = profile_dataframe(raw["telemetry_HIST"])
+    for dim in ("completeness", "uniqueness", "validity"):
+        assert dirty[dim] < clean[dim], dim
 
 
 def test_validate_reading():
     assert validate_reading(_reading()) == []
-    errors = validate_reading(_reading(sensor_2=-1.0, cycle=0, sensor_11=None))
-    assert any("sensor_2" in e for e in errors)
-    assert any("cycle" in e for e in errors)
-    assert any("missing sensor_11" in e for e in errors)
-    assert validate_reading(_reading(sensor_3="x")) == ["non-numeric sensor_3"]
+    assert validate_reading(_reading(temp_c=None, sfp_rx_dbm=None)) == []  # optional metrics may be null
+    errors = validate_reading(_reading(device_id=0, obs_date="31.01.2026", poll_success_pct=None))
+    assert any("device_id" in e for e in errors)
+    assert any("obs_date" in e for e in errors)
+    assert any("missing poll_success_pct" in e for e in errors)
+    assert validate_reading(_reading(cpu_avg_pct="n/a")) == ["non-numeric cpu_avg_pct"]
+
+
+def test_repair_reading_nulls_glitches():
+    fixed, repaired = repair_reading(_reading(temp_c=-128.0, crc_errors=-4294967295.0))
+    assert fixed["temp_c"] is None and fixed["crc_errors"] is None
+    assert len(repaired) == 2 and fixed["cpu_avg_pct"] == _reading()["cpu_avg_pct"]
+    assert repair_reading(_reading())[1] == []
 
 
 def test_classification_metrics_and_cost():
@@ -106,7 +112,7 @@ def test_proportion_tests_and_sample_size():
 def test_offline_ab_test():
     frame = pd.DataFrame(
         {
-            "unit_id": np.repeat([1, 2, 3, 4], 10),
+            "device_id": np.repeat([1, 2, 3, 4], 10),
             "y": np.tile([0] * 8 + [1] * 2, 4),
         }
     )

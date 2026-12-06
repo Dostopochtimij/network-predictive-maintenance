@@ -41,6 +41,13 @@ class FakeRedis:
     def get(self, key):
         return self.kv.get(key)
 
+    def mget(self, keys):
+        return [self.kv.get(k) for k in keys]
+
+    def scan_iter(self, match="*", count=None):
+        prefix = match.rstrip("*")
+        return iter([k for k in list(self.kv) if k.startswith(prefix)])
+
     def delete(self, *keys):
         for key in keys:
             self.kv.pop(key, None)
@@ -70,6 +77,13 @@ class FakeRedis:
         self.hashes[key][field] = self.hashes[key].get(field, 0) + amount
         return self.hashes[key][field]
 
+    def hset(self, key, field=None, value=None, mapping=None):
+        items = dict(mapping or {})
+        if field is not None:
+            items[field] = value
+        self.hashes[key].update(items)
+        return len(items)
+
     def hgetall(self, key):
         return {k: str(v) for k, v in self.hashes.get(key, {}).items()}
 
@@ -78,7 +92,7 @@ class FakeRedis:
 
 
 class FakeMessage:
-    def __init__(self, value, key=b"FD001_OPS:1", topic="sensor.readings", partition=0, offset=0):
+    def __init__(self, value, key=b"SW-0001", topic="switch.telemetry", partition=0, offset=0):
         self._value = value if isinstance(value, bytes) else json.dumps(value).encode("utf-8")
         self._key = key
         self._topic = topic

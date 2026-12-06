@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SAMPLE = ROOT / "data" / "samples" / "train_FD001_sample.txt"
+TEST_SITES = 40
+TEST_SEED = 7
 
 
 def pytest_collection_modifyitems(config, items):
@@ -18,44 +19,64 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.integration)
 
 
-@pytest.fixture(scope="session")
-def raw_df():
-    from src.data.features import load_raw_txt
-
-    return load_raw_txt(SAMPLE)
+def _offline(*args, **kwargs):
+    raise ConnectionError("network disabled in tests")
 
 
 @pytest.fixture(scope="session")
-def cleaned_df(raw_df):
-    from src.data.features import clean_dataframe
+def raw_paths(tmp_path_factory):
+    """A small synthetic fleet written as the same raw CSV files the ETL reads."""
+    from src.data.simulator import inject_quality_issues, simulate_fleet, write_raw_files
 
-    return clean_dataframe(raw_df).drop(columns="is_outlier")
-
-
-@pytest.fixture(scope="session")
-def reference(cleaned_df):
-    from src.data.features import compute_reference_stats
-
-    return compute_reference_stats(cleaned_df)
+    return write_raw_files(inject_quality_issues(simulate_fleet(n_sites=TEST_SITES, seed=TEST_SEED)), raw_dir=tmp_path_factory.mktemp("raw"))
 
 
 @pytest.fixture(scope="session")
-def features_df(cleaned_df, reference):
-    from src.data.features import engineer_features
+def raw(raw_paths):
+    from src.etl_pipeline import read_raw_file
 
-    return engineer_features(cleaned_df, reference=reference)
+    return {key: read_raw_file(key.split("_")[0], path) for key, path in raw_paths.items()}
 
 
 @pytest.fixture(scope="session")
-def data_split(features_df):
-    from src.data.features import train_test_unit_split
+def layers(raw):
+    """All layers built offline: vendor pages and the weather API fall back to the snapshots."""
+    from src.etl_pipeline import build_layers
 
-    train, test = train_test_unit_split(features_df, test_ratio=0.3, seed=1)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("src.feature_store.enrichment._fetch", _offline)
+        return build_layers(raw)
+
+
+@pytest.fixture(scope="session")
+def reference(layers):
+    return layers["reference"]
+
+
+@pytest.fixture(scope="session")
+def features_df(layers):
+    return layers["enriched"]
+
+
+@pytest.fixture(scope="session")
+def known_df(features_df):
+    from src.data.columns import TARGET_COLUMN
+
+    df = features_df[(features_df["dataset"] == "HIST") & (features_df["label_status"] == "known")].copy()
+    df[TARGET_COLUMN] = df[TARGET_COLUMN].astype(int)
+    return df.reset_index(drop=True)
+
+
+@pytest.fixture(scope="session")
+def data_split(known_df):
+    from src.data.features import train_test_device_split
+
+    train, test = train_test_device_split(known_df, test_ratio=0.3, seed=1)
     return {"train": train.reset_index(drop=True), "test": test.reset_index(drop=True)}
 
 
 @pytest.fixture(scope="session")
-def artifact(features_df):
+def artifact(known_df):
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import StandardScaler
@@ -63,7 +84,7 @@ def artifact(features_df):
     from src.data.columns import FEATURE_COLUMNS, TARGET_COLUMN
 
     model = Pipeline([("scaler", StandardScaler()), ("clf", LogisticRegression(max_iter=1000, class_weight="balanced"))])
-    model.fit(features_df[FEATURE_COLUMNS], features_df[TARGET_COLUMN])
+    model.fit(known_df[FEATURE_COLUMNS], known_df[TARGET_COLUMN])
     return {
         "model": model,
         "model_name": "test_lr",
@@ -77,11 +98,11 @@ def artifact(features_df):
 
 
 @pytest.fixture(scope="session")
-def training_profile(features_df):
+def training_profile(known_df):
     from src.data.columns import FEATURE_COLUMNS
     from src.monitoring.drift import build_profile
 
-    return build_profile(features_df, FEATURE_COLUMNS)
+    return build_profile(known_df, FEATURE_COLUMNS)
 
 
 @pytest.fixture()
@@ -92,7 +113,14 @@ def fake_redis():
 
 
 @pytest.fixture()
-def online_store(fake_redis, reference):
+def online_store(fake_redis, reference, layers):
+    """Online store with the device attributes and the weather of the test fleet."""
+    from src.data.columns import entity_id_for
+    from src.data.features import DEVICE_ATTRIBUTES, device_attributes
     from src.feature_store.online import OnlineFeatureStore
 
-    return OnlineFeatureStore(client=fake_redis, reference=reference)
+    store = OnlineFeatureStore(client=fake_redis, reference=reference)
+    store.set_weather(layers["weather"])
+    for attrs in device_attributes(layers["inventory"], layers["specs"])[DEVICE_ATTRIBUTES].to_dict(orient="records"):
+        store.set_device(entity_id_for(attrs["device_id"]), attrs)
+    return store

@@ -6,7 +6,7 @@ import random
 import pandas as pd
 import pytest
 
-from src.data.columns import BASE_SENSORS, RAW_COLUMNS
+from src.data.columns import FEATURE_COLUMNS, METRICS
 from src.utils.config import settings
 from streaming import consumer as consumer_mod
 from streaming.consumer import FeatureSink, Scorer, StreamProcessor
@@ -16,38 +16,48 @@ from tests.fakes import FakeConsumer, FakeMessage, FakeProducer
 
 
 @pytest.fixture()
-def readings(raw_df):
-    df = raw_df[raw_df["unit_id"].isin([1, 2])].sort_values(["cycle", "unit_id"]).head(12).copy()
-    df.insert(0, "dataset", "FD001_OPS")
+def readings(raw):
+    """First days of January 2026 for two switches, as the producer reads them from RAW."""
+    tel = raw["telemetry_OPS"].drop_duplicates(["device_id", "obs_date"])
+    devices = tel["device_id"].drop_duplicates().head(2)
+    df = tel[tel["device_id"].isin(devices)].sort_values(["obs_date", "device_id"]).head(12).copy()
+    df.insert(0, "id", range(1, len(df) + 1))
     return df
 
 
 class MemoryOffline:
     def __init__(self, fail_times: int = 0):
-        self.rows: dict[tuple[str, int], dict] = {}
+        self.rows: dict[tuple[str, str], dict] = {}
         self.fail_times = fail_times
 
-    def upsert_features(self, entity_id, event_cycle, features, source="stream"):
+    def upsert_features(self, entity_id, event_date, features, source="stream"):
         if self.fail_times > 0:
             self.fail_times -= 1
             raise ConnectionError("postgres down")
-        self.rows[(entity_id, event_cycle)] = dict(features, source=source)
+        self.rows[(entity_id, str(event_date))] = dict(features, source=source)
 
 
 def test_topics_and_routing():
-    assert TOPICS[settings.kafka_topic] == 3 and settings.kafka_dlq_topic in TOPICS
-    parts = {route_partition(f"FD001_OPS:{u}") for u in range(1, 101)}
+    assert TOPICS[settings.kafka_topic] == 3 and settings.kafka_dlq_topic in TOPICS and settings.kafka_alerts_topic in TOPICS
+    parts = {route_partition(f"SW-{u:04d}") for u in range(1, 101)}
     assert parts == {0, 1, 2}
-    assert route_partition("FD001_OPS:7") == route_partition("FD001_OPS:7")
+    assert route_partition("SW-0007") == route_partition("SW-0007")
 
 
 def test_to_message_and_corrupt(readings):
     msg = to_message(readings.iloc[0].to_dict())
-    assert msg["entity_id"].startswith("FD001_OPS:") and msg["event_id"].endswith(f":{msg['cycle']}")
-    assert set(RAW_COLUMNS) <= set(msg)
+    assert msg["entity_id"] == f"SW-{msg['device_id']:04d}" and msg["event_id"].startswith(f"{msg['entity_id']}:{msg['obs_date']}")
+    assert set(msg) >= {"device_id", "obs_date", "poll_success_pct"}
     json.dumps(msg)
-    bad = corrupt(msg, random.Random(0))
-    assert bad["event_id"].endswith(":corrupted") and (bad.get("sensor_2") == -999.0 or "sensor_11" not in bad)
+    rng = random.Random(0)
+    kinds = {corrupt(msg, rng)["event_id"].rsplit(":", 1)[1] for _ in range(30)}
+    assert kinds == {"missing_poll", "bad_date", "text_value"}
+
+
+def test_to_message_drops_nan(readings):
+    row = readings.iloc[0].to_dict()
+    row["temp_c"] = float("nan")
+    assert "temp_c" not in to_message(row)
 
 
 def test_producer_routes_by_key_and_retries(readings, monkeypatch):
@@ -60,7 +70,7 @@ def test_producer_routes_by_key_and_retries(readings, monkeypatch):
     assert len(fake.sent) == len(readings) + 2
     for record in fake.sent:
         assert record["partition"] == route_partition(record["key"].decode())
-        assert record["headers"]["schema_version"] == "1"
+        assert record["headers"]["schema_version"] == "2"
 
 
 def test_producer_gives_up_and_journals(readings, monkeypatch, tmp_path):
@@ -83,7 +93,7 @@ def _processor(online_store, messages, offline=None, scorer=None):
 
 
 def _messages(readings):
-    return [FakeMessage(to_message(r), offset=i) for i, r in enumerate(readings.to_dict(orient="records"))]
+    return [FakeMessage(to_message(r), key=f"SW-{int(r['device_id']):04d}".encode(), offset=i) for i, r in enumerate(readings.to_dict(orient="records"))]
 
 
 def test_consumer_commits_after_write(online_store, readings):
@@ -93,33 +103,52 @@ def test_consumer_commits_after_write(online_store, readings):
     assert stats["processed"] == len(readings)
     assert proc.consumer.committed == list(range(len(readings)))
     assert len(offline.rows) == len(readings)
-    assert online_store.get_features("FD001_OPS:1")
+    eid = f"SW-{int(readings['device_id'].iloc[0]):04d}"
+    assert set(online_store.get_features(eid)) == set(FEATURE_COLUMNS)
     assert online_store.client.hgetall(consumer_mod.STATS_KEY)["processed"] == str(len(readings))
 
 
 def test_consumer_routes_invalid_to_dlq(online_store, readings):
     good = to_message(readings.iloc[0].to_dict())
-    bad = dict(good, sensor_2=-5.0)
-    messages = [FakeMessage(b"{not json", offset=0), FakeMessage(bad, offset=1), FakeMessage(good, offset=2)]
+    no_poll = {k: v for k, v in good.items() if k != "poll_success_pct"}
+    wrong_entity = dict(good, entity_id="SW-9999")
+    unknown = dict(good, device_id=9998, entity_id="SW-9998")
+    messages = [
+        FakeMessage(b"{not json", offset=0),
+        FakeMessage(no_poll, offset=1),
+        FakeMessage(wrong_entity, offset=2),
+        FakeMessage(unknown, offset=3),
+        FakeMessage(b"[1, 2]", offset=4),
+        FakeMessage(good, offset=5),
+    ]
     proc = _processor(online_store, messages)
     stats = proc.run(idle_timeout=0)
-    assert stats["dlq"] == 2 and stats["processed"] == 1
-    assert proc.consumer.committed == [0, 1, 2]
+    assert stats["dlq"] == 5 and stats["processed"] == 1
+    assert proc.consumer.committed == [0, 1, 2, 3, 4, 5]
     dlq = [m for m in proc.producer.sent if m["topic"] == settings.kafka_dlq_topic]
-    assert len(dlq) == 2 and dlq[1]["value"]["source_offset"] == 1 and "sensor_2" in dlq[1]["value"]["errors"][0]
+    assert dlq[1]["value"]["source_offset"] == 1 and "poll_success_pct" in dlq[1]["value"]["errors"][0]
+    assert "does not match" in dlq[2]["value"]["errors"][0] and "unknown device" in dlq[3]["value"]["errors"][0]
+
+
+def test_consumer_repairs_glitches_like_batch(online_store, readings):
+    glitched = dict(to_message(readings.iloc[0].to_dict()), temp_c=-128.0, crc_errors=-4294967295.0)
+    proc = _processor(online_store, [FakeMessage(glitched, offset=0)])
+    stats = proc.run(idle_timeout=0)
+    assert stats["processed"] == 1 and stats["repaired"] == 1 and stats["dlq"] == 0
+    history = online_store.history(glitched["entity_id"])
+    assert history[-1]["crc_errors"] == 0.0 and history[-1]["temp_c"] != -128.0
 
 
 def test_consumer_does_not_commit_on_storage_failure(online_store, readings, monkeypatch):
     monkeypatch.setattr("streaming.consumer.time.sleep", lambda s: None)
-    msg = _messages(readings.head(1))
-    proc = _processor(online_store, msg, MemoryOffline(fail_times=10))
+    proc = _processor(online_store, _messages(readings.head(1)), MemoryOffline(fail_times=10))
     stats = proc.run(max_messages=1, idle_timeout=0)
     assert proc.consumer.committed == [] and proc.consumer.seeks == [0]
     assert stats["retries"] == 2 and stats["processed"] == 0
 
 
 def test_consumer_redelivery_is_idempotent(online_store, readings, monkeypatch):
-    """Redis written, PostgreSQL failed once: redelivered message is completed, not double-counted."""
+    """Redis written, PostgreSQL failed once: the redelivered message is completed, not double-counted."""
     monkeypatch.setattr("streaming.consumer.time.sleep", lambda s: None)
     offline = MemoryOffline(fail_times=1)
     first = _messages(readings.head(1))[0]
@@ -130,20 +159,24 @@ def test_consumer_redelivery_is_idempotent(online_store, readings, monkeypatch):
     assert len(offline.rows) == 1
 
 
-def test_consumer_publishes_alerts(online_store, readings, artifact):
+def test_consumer_publishes_alerts_with_cooldown(online_store, readings, artifact):
     scorer = Scorer(dict(artifact, threshold=0.0))
-    proc = _processor(online_store, _messages(readings.head(3)), scorer=scorer)
+    one_device = readings[readings["device_id"] == readings["device_id"].iloc[0]].head(3)
+    proc = _processor(online_store, _messages(one_device), scorer=scorer)
     proc.run(idle_timeout=0)
     alerts = [m for m in proc.producer.sent if m["topic"] == settings.kafka_alerts_topic]
-    assert len(alerts) == 3 and alerts[0]["value"]["model"] == "test_lr:0.0.1"
+    assert len(alerts) == 1 and proc.stats["alerts_suppressed"] == len(one_device) - 1
+    alert = alerts[0]["value"]
+    assert alert["model"] == "test_lr:0.0.1" and alert["suspected_subsystem"] in {"power", "thermal", "ports", "optics"}
+    assert online_store.client.get(consumer_mod.ALERT_KEY.format(alert["entity_id"])) == alert["obs_date"]
 
 
 def test_scorer_probability(artifact, online_store, readings):
     vector = None
-    for rec in readings[readings["unit_id"] == 1].to_dict(orient="records"):
-        vector = online_store.push_reading("X:1", rec)
+    one_device = readings[readings["device_id"] == readings["device_id"].iloc[0]]
+    for rec in one_device.to_dict(orient="records"):
+        vector = online_store.push_reading(f"SW-{int(rec['device_id']):04d}", {"obs_date": str(rec["obs_date"]), **{m: None if pd.isna(rec[m]) else rec[m] for m in METRICS}})
     assert 0.0 <= Scorer(artifact)(vector) <= 1.0
-    assert set(BASE_SENSORS) <= set(vector)
 
 
 def test_load_readings_query_shape(monkeypatch):
@@ -153,10 +186,9 @@ def test_load_readings_query_shape(monkeypatch):
 
     def fake_read_sql(query, engine, params):
         captured["sql"], captured["params"] = str(query), params
-        return pd.DataFrame({"dataset": ["FD001_OPS"], "unit_id": [1], "cycle": [1], "last_cycle": [5]})
+        return pd.DataFrame({"id": [1], "device_id": [1], "obs_date": ["2026-01-01"]})
 
     monkeypatch.setattr(producer.pd, "read_sql", fake_read_sql)
-    df = producer.load_readings_from_db(engine=object(), units=[1, 2], tail=5, limit=10)
-    assert "last_cycle" not in df.columns
-    assert captured["params"] == {"dataset": "FD001_OPS", "units": [1, 2], "tail": 5, "limit": 10}
-    assert "raw.sensor_readings" in captured["sql"]
+    producer.load_readings_from_db(engine=object(), devices=[1, 2], days=5, limit=10)
+    assert captured["params"] == {"dataset": "OPS", "devices": [1, 2], "days": 5, "limit": 10}
+    assert "raw.switch_telemetry" in captured["sql"] and "ORDER BY r.obs_date, r.device_id" in captured["sql"]
