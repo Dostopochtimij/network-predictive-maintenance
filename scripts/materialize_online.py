@@ -1,4 +1,4 @@
-"""Materialize offline feature store entities into Redis."""
+"""Materialize the latest offline feature vectors (and rolling history) into Redis."""
 
 from __future__ import annotations
 
@@ -11,27 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.feature_store.offline import OfflineFeatureStore
-from src.feature_store.online import OnlineFeatureStore
-
-logging.basicConfig(level=logging.INFO)
+from src.feature_store.online import OnlineFeatureStore  # noqa: E402
+from src.utils.db import get_engine  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=int, default=50)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description="Offline (PostgreSQL) -> online (Redis) materialization")
+    parser.add_argument("--entities", nargs="*", help="entity ids, e.g. FD001:1 (default: all)")
     args = parser.parse_args()
-    offline = OfflineFeatureStore()
-    online = OnlineFeatureStore()
-    import pandas as pd
-    from sqlalchemy import text
-
-    df = pd.read_sql(
-        text("SELECT DISTINCT entity_id FROM feature_store.offline_features ORDER BY entity_id LIMIT :lim"),
-        offline.engine,
-        params={"lim": args.limit},
-    )
-    n = online.materialize_from_offline(df["entity_id"].tolist(), offline=offline)
+    n = OnlineFeatureStore().materialize_from_offline(get_engine(), entity_ids=args.entities)
     print(f"materialized={n}")
 
 

@@ -1,103 +1,143 @@
-"""Offline feature store backed by PostgreSQL."""
+"""Offline feature store backed by PostgreSQL (wide table keyed by entity and event cycle)."""
 
 from __future__ import annotations
 
 import logging
-from typing import Iterable
+from typing import Any
 
 import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from src.data.columns import (
+    BASE_SENSORS,
+    FEATURE_COLUMNS,
+    HEALTH_INDEX_COLUMNS,
+    TARGET_COLUMN,
+    feature_description,
+)
 from src.utils.db import get_engine
 
 logger = logging.getLogger(__name__)
 
-KEY_FEATURES = [
-    "sensor_2",
-    "sensor_3",
-    "sensor_4",
-    "sensor_7",
-    "sensor_11",
-    "sensor_12",
-    "sensor_15",
-    "sensor_17",
-    "sensor_4_roll_mean_5",
-    "sensor_11_roll_mean_5",
-    "sensor_4_delta",
-]
+TABLE = "feature_store.engine_features_offline"
+
+
+def entity_id_for(unit_id: int, dataset: str = "FD001") -> str:
+    return f"{dataset}:{int(unit_id)}"
+
+
+def feature_transformation(name: str) -> tuple[str, str]:
+    """(source_layer, transformation) for the registry."""
+    if name in BASE_SENSORS:
+        return "cleaned", "raw sensor value after cleaning (dedup, ffill within unit, clip to physical range)"
+    if name in HEALTH_INDEX_COLUMNS:
+        return "enriched", "mean of direction * (x - healthy_mean) / healthy_std over subsystem sensors"
+    if "_roll_" in name:
+        return "features", "rolling window over previous cycles of the same unit (min_periods=1)"
+    return "features", "diff with the previous cycle of the same unit"
 
 
 class OfflineFeatureStore:
     def __init__(self, engine: Engine | None = None):
         self.engine = engine or get_engine()
 
-    def backfill(self, dataset: str = "FD001") -> int:
-        with self.engine.begin() as conn:
-            return int(conn.execute(text("SELECT feature_store.backfill_from_features(:ds)"), {"ds": dataset}).scalar())
-
-    def write_features(self, df: pd.DataFrame, dataset: str = "FD001", feature_names: Iterable[str] | None = None) -> int:
-        feature_names = list(feature_names or KEY_FEATURES)
+    def register_features(self, version: int = 1) -> int:
         rows = []
-        for _, row in df.iterrows():
-            entity = f"{dataset}:{int(row['unit_id'])}"
-            cycle = int(row["cycle"])
-            for name in feature_names:
-                if name not in row or pd.isna(row[name]):
-                    continue
-                rows.append(
-                    {
-                        "entity_id": entity,
-                        "event_cycle": cycle,
-                        "feature_name": name,
-                        "feature_value": float(row[name]),
-                    }
-                )
-        if not rows:
-            return 0
-        pdf = pd.DataFrame(rows)
-        pdf.to_sql(
-            "offline_features",
-            self.engine,
-            schema="feature_store",
-            if_exists="append",
-            index=False,
-            method="multi",
-            chunksize=2000,
+        for name in FEATURE_COLUMNS:
+            layer, transformation = feature_transformation(name)
+            rows.append(
+                {
+                    "name": name,
+                    "description": feature_description(name),
+                    "layer": layer,
+                    "transformation": transformation,
+                    "version": version,
+                }
+            )
+        stmt = text(
+            """
+            INSERT INTO feature_store.feature_registry
+                (feature_name, description, source_layer, transformation, version)
+            VALUES (:name, :description, :layer, :transformation, :version)
+            ON CONFLICT (feature_name) DO UPDATE SET
+                description = EXCLUDED.description,
+                source_layer = EXCLUDED.source_layer,
+                transformation = EXCLUDED.transformation,
+                version = EXCLUDED.version
+            """
         )
-        logger.info("Wrote %s offline feature rows", len(pdf))
-        return len(pdf)
+        with self.engine.begin() as conn:
+            conn.execute(stmt, rows)
+        return len(rows)
 
-    def get_entity_history(self, entity_id: str, feature_name: str | None = None) -> pd.DataFrame:
-        if feature_name:
-            q = text(
-                """
-                SELECT entity_id, event_cycle, feature_name, feature_value, feature_ts
-                FROM feature_store.offline_features
-                WHERE entity_id = :eid AND feature_name = :fname
-                ORDER BY event_cycle
-                """
-            )
-            params = {"eid": entity_id, "fname": feature_name}
-        else:
-            q = text(
-                """
-                SELECT entity_id, event_cycle, feature_name, feature_value, feature_ts
-                FROM feature_store.offline_features
-                WHERE entity_id = :eid
-                ORDER BY event_cycle, feature_name
-                """
-            )
-            params = {"eid": entity_id}
-        return pd.read_sql(q, self.engine, params=params)
+    def registry(self) -> pd.DataFrame:
+        return pd.read_sql(text("SELECT * FROM feature_store.feature_registry ORDER BY feature_name"), self.engine)
+
+    def backfill(self, dataset: str = "FD001", from_cycle: int = 1, to_cycle: int | None = None) -> int:
+        with self.engine.begin() as conn:
+            n = conn.execute(
+                text("SELECT feature_store.backfill_offline(:ds, :c_from, :c_to)"),
+                {"ds": dataset, "c_from": from_cycle, "c_to": to_cycle},
+            ).scalar()
+        logger.info("Offline backfill for %s: %s rows", dataset, n)
+        return int(n or 0)
+
+    def upsert_features(self, entity_id: str, event_cycle: int, features: dict[str, Any], source: str = "stream") -> None:
+        """Write one feature vector (used by the Kafka consumer); idempotent on (entity_id, event_cycle)."""
+        cols = [c for c in FEATURE_COLUMNS if c in features]
+        insert_cols = ", ".join(["entity_id", "event_cycle", *cols, "source"])
+        values = ", ".join([":entity_id", ":event_cycle", *[f":{c}" for c in cols], ":source"])
+        updates = ", ".join([*[f"{c} = EXCLUDED.{c}" for c in cols], "source = EXCLUDED.source"])
+        params = {c: (None if features[c] is None else float(features[c])) for c in cols}
+        params.update({"entity_id": entity_id, "event_cycle": int(event_cycle), "source": source})
+        stmt = text(
+            f"INSERT INTO {TABLE} ({insert_cols}) VALUES ({values}) "
+            f"ON CONFLICT (entity_id, event_cycle) DO UPDATE SET {updates}"
+        )
+        with self.engine.begin() as conn:
+            conn.execute(stmt, params)
+
+    def get_feature_history(self, entity_id: str, feature_name: str) -> pd.DataFrame:
+        return pd.read_sql(
+            text("SELECT * FROM feature_store.get_feature_history(:eid, :fname)"),
+            self.engine,
+            params={"eid": entity_id, "fname": feature_name},
+        )
+
+    def get_entity_history(self, entity_id: str) -> pd.DataFrame:
+        return pd.read_sql(
+            text(f"SELECT * FROM {TABLE} WHERE entity_id = :eid ORDER BY event_cycle"),
+            self.engine,
+            params={"eid": entity_id},
+        )
+
+    def latest_vectors(self) -> pd.DataFrame:
+        cols = ", ".join(["entity_id", "event_cycle", *FEATURE_COLUMNS])
+        return pd.read_sql(text(f"SELECT {cols} FROM feature_store.v_latest_features"), self.engine)
 
     def latest_vector(self, entity_id: str) -> dict[str, float]:
-        q = text(
-            """
-            SELECT feature_name, feature_value
-            FROM feature_store.v_latest_entity_features
-            WHERE entity_id = :eid
+        cols = ", ".join(["event_cycle", *FEATURE_COLUMNS])
+        df = pd.read_sql(
+            text(f"SELECT {cols} FROM feature_store.v_latest_features WHERE entity_id = :eid"),
+            self.engine,
+            params={"eid": entity_id},
+        )
+        if df.empty:
+            return {}
+        return {k: float(v) for k, v in df.iloc[0].items() if pd.notna(v)}
+
+    def get_training_dataset(self, dataset: str = "FD001") -> pd.DataFrame:
+        """Point-in-time join of offline features with labels: label at cycle t uses features at cycle t only."""
+        cols = ", ".join(f"fs.{c}" for c in FEATURE_COLUMNS)
+        query = text(
+            f"""
+            SELECT e.unit_id, e.cycle, e.rul, e.{TARGET_COLUMN}, {cols}
+            FROM enriched.engine_features e
+            JOIN {TABLE} fs
+              ON fs.entity_id = e.dataset || ':' || e.unit_id AND fs.event_cycle = e.cycle
+            WHERE e.dataset = :ds
+            ORDER BY e.unit_id, e.cycle
             """
         )
-        df = pd.read_sql(q, self.engine, params={"eid": entity_id})
-        return {r["feature_name"]: float(r["feature_value"]) for _, r in df.iterrows()}
+        return pd.read_sql(query, self.engine, params={"ds": dataset})
