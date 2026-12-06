@@ -12,25 +12,22 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_raw_readings_immutable ON raw.sensor_readings;
-CREATE TRIGGER trg_raw_readings_immutable
-    BEFORE UPDATE OR DELETE ON raw.sensor_readings
-    FOR EACH ROW EXECUTE FUNCTION raw.forbid_modification();
-
-DROP TRIGGER IF EXISTS trg_raw_readings_no_truncate ON raw.sensor_readings;
-CREATE TRIGGER trg_raw_readings_no_truncate
-    BEFORE TRUNCATE ON raw.sensor_readings
-    FOR EACH STATEMENT EXECUTE FUNCTION raw.forbid_modification();
-
-DROP TRIGGER IF EXISTS trg_raw_truth_immutable ON raw.rul_ground_truth;
-CREATE TRIGGER trg_raw_truth_immutable
-    BEFORE UPDATE OR DELETE ON raw.rul_ground_truth
-    FOR EACH ROW EXECUTE FUNCTION raw.forbid_modification();
-
-DROP TRIGGER IF EXISTS trg_raw_batches_immutable ON raw.load_batches;
-CREATE TRIGGER trg_raw_batches_immutable
-    BEFORE UPDATE OR DELETE ON raw.load_batches
-    FOR EACH ROW EXECUTE FUNCTION raw.forbid_modification();
+DO $$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['load_batches', 'device_inventory', 'switch_telemetry', 'failure_tickets'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_immutable ON raw.%I', t, t);
+        EXECUTE format(
+            'CREATE TRIGGER trg_%s_immutable BEFORE UPDATE OR DELETE ON raw.%I '
+            'FOR EACH ROW EXECUTE FUNCTION raw.forbid_modification()', t, t);
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_no_truncate ON raw.%I', t, t);
+        EXECUTE format(
+            'CREATE TRIGGER trg_%s_no_truncate BEFORE TRUNCATE ON raw.%I '
+            'FOR EACH STATEMENT EXECUTE FUNCTION raw.forbid_modification()', t, t);
+    END LOOP;
+END;
+$$;
 
 -- ---------------------------------------------------------------------
 -- Feature store: updated_at maintenance
@@ -45,9 +42,9 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_fs_offline_touch ON feature_store.engine_features_offline;
+DROP TRIGGER IF EXISTS trg_fs_offline_touch ON feature_store.device_features_offline;
 CREATE TRIGGER trg_fs_offline_touch
-    BEFORE UPDATE ON feature_store.engine_features_offline
+    BEFORE UPDATE ON feature_store.device_features_offline
     FOR EACH ROW EXECUTE FUNCTION feature_store.touch_updated_at();
 
 DROP TRIGGER IF EXISTS trg_fs_registry_touch ON feature_store.feature_registry;
@@ -56,73 +53,56 @@ CREATE TRIGGER trg_fs_registry_touch
     FOR EACH ROW EXECUTE FUNCTION feature_store.touch_updated_at();
 
 -- ---------------------------------------------------------------------
--- Historical backfill of the offline feature store from the enriched layer.
--- Idempotent (upsert), supports a cycle range for incremental reloads.
+-- Historical backfill of the offline feature store from the enriched layer
+-- (dynamic SQL, lessons 18-19): the column list is taken from the active
+-- features of the registry, so a new feature needs no change of this function.
+-- Idempotent (upsert); optional dataset and date range for incremental reloads.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION feature_store.backfill_offline(
-    p_dataset    TEXT    DEFAULT 'FD001',
-    p_from_cycle INTEGER DEFAULT 1,
-    p_to_cycle   INTEGER DEFAULT NULL
+    p_dataset   TEXT DEFAULT NULL,
+    p_from_date DATE DEFAULT NULL,
+    p_to_date   DATE DEFAULT NULL
 )
 RETURNS INTEGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    cols     TEXT;
+    updates  TEXT;
     affected INTEGER;
 BEGIN
-    INSERT INTO feature_store.engine_features_offline AS fs (
-        entity_id, event_cycle,
-        sensor_2, sensor_3, sensor_4, sensor_7, sensor_8, sensor_9, sensor_11, sensor_12,
-        sensor_13, sensor_15, sensor_17, sensor_20, sensor_21,
-        sensor_2_roll_mean_5, sensor_3_roll_mean_5, sensor_4_roll_mean_5, sensor_7_roll_mean_5,
-        sensor_11_roll_mean_5, sensor_12_roll_mean_5, sensor_15_roll_mean_5, sensor_17_roll_mean_5,
-        sensor_2_roll_std_5, sensor_4_roll_std_5, sensor_11_roll_std_5,
-        sensor_2_delta, sensor_4_delta, sensor_11_delta, sensor_15_delta,
-        thermal_health_index, pressure_health_index, speed_health_index, flow_health_index,
-        source
-    )
-    SELECT
-        e.dataset || ':' || e.unit_id, e.cycle,
-        e.sensor_2, e.sensor_3, e.sensor_4, e.sensor_7, e.sensor_8, e.sensor_9, e.sensor_11, e.sensor_12,
-        e.sensor_13, e.sensor_15, e.sensor_17, e.sensor_20, e.sensor_21,
-        e.sensor_2_roll_mean_5, e.sensor_3_roll_mean_5, e.sensor_4_roll_mean_5, e.sensor_7_roll_mean_5,
-        e.sensor_11_roll_mean_5, e.sensor_12_roll_mean_5, e.sensor_15_roll_mean_5, e.sensor_17_roll_mean_5,
-        e.sensor_2_roll_std_5, e.sensor_4_roll_std_5, e.sensor_11_roll_std_5,
-        e.sensor_2_delta, e.sensor_4_delta, e.sensor_11_delta, e.sensor_15_delta,
-        e.thermal_health_index, e.pressure_health_index, e.speed_health_index, e.flow_health_index,
-        'batch'
-    FROM enriched.engine_features e
-    WHERE e.dataset = p_dataset
-      AND e.cycle >= p_from_cycle
-      AND (p_to_cycle IS NULL OR e.cycle <= p_to_cycle)
-    ON CONFLICT (entity_id, event_cycle) DO UPDATE SET
-        sensor_2 = EXCLUDED.sensor_2, sensor_3 = EXCLUDED.sensor_3, sensor_4 = EXCLUDED.sensor_4,
-        sensor_7 = EXCLUDED.sensor_7, sensor_8 = EXCLUDED.sensor_8, sensor_9 = EXCLUDED.sensor_9,
-        sensor_11 = EXCLUDED.sensor_11, sensor_12 = EXCLUDED.sensor_12, sensor_13 = EXCLUDED.sensor_13,
-        sensor_15 = EXCLUDED.sensor_15, sensor_17 = EXCLUDED.sensor_17, sensor_20 = EXCLUDED.sensor_20,
-        sensor_21 = EXCLUDED.sensor_21,
-        sensor_2_roll_mean_5 = EXCLUDED.sensor_2_roll_mean_5, sensor_3_roll_mean_5 = EXCLUDED.sensor_3_roll_mean_5,
-        sensor_4_roll_mean_5 = EXCLUDED.sensor_4_roll_mean_5, sensor_7_roll_mean_5 = EXCLUDED.sensor_7_roll_mean_5,
-        sensor_11_roll_mean_5 = EXCLUDED.sensor_11_roll_mean_5, sensor_12_roll_mean_5 = EXCLUDED.sensor_12_roll_mean_5,
-        sensor_15_roll_mean_5 = EXCLUDED.sensor_15_roll_mean_5, sensor_17_roll_mean_5 = EXCLUDED.sensor_17_roll_mean_5,
-        sensor_2_roll_std_5 = EXCLUDED.sensor_2_roll_std_5, sensor_4_roll_std_5 = EXCLUDED.sensor_4_roll_std_5,
-        sensor_11_roll_std_5 = EXCLUDED.sensor_11_roll_std_5,
-        sensor_2_delta = EXCLUDED.sensor_2_delta, sensor_4_delta = EXCLUDED.sensor_4_delta,
-        sensor_11_delta = EXCLUDED.sensor_11_delta, sensor_15_delta = EXCLUDED.sensor_15_delta,
-        thermal_health_index = EXCLUDED.thermal_health_index,
-        pressure_health_index = EXCLUDED.pressure_health_index,
-        speed_health_index = EXCLUDED.speed_health_index,
-        flow_health_index = EXCLUDED.flow_health_index,
-        source = 'batch';
+    SELECT string_agg(quote_ident(feature_name), ', ' ORDER BY feature_name),
+           string_agg(format('%1$I = EXCLUDED.%1$I', feature_name), ', ' ORDER BY feature_name)
+      INTO cols, updates
+      FROM feature_store.feature_registry
+     WHERE is_active;
+    IF cols IS NULL THEN
+        RAISE EXCEPTION 'Feature registry has no active features';
+    END IF;
+
+    EXECUTE format(
+        'INSERT INTO feature_store.device_features_offline AS fs (entity_id, event_date, %1$s, source)
+         SELECT e.entity_id, e.obs_date, %1$s, ''batch''
+           FROM enriched.device_daily e
+          WHERE ($1 IS NULL OR e.dataset = $1)
+            AND ($2 IS NULL OR e.obs_date >= $2)
+            AND ($3 IS NULL OR e.obs_date <= $3)
+         ON CONFLICT (entity_id, event_date) DO UPDATE SET %2$s, source = ''batch''',
+        cols, updates)
+    USING p_dataset, p_from_date, p_to_date;
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected;
 END;
 $$;
 
--- History of a single feature for an entity (dynamic SQL, lessons 18-19).
-CREATE OR REPLACE FUNCTION feature_store.get_feature_history(p_entity_id TEXT, p_feature TEXT)
-RETURNS TABLE (event_cycle INTEGER, feature_value DOUBLE PRECISION)
+-- History of a single registered feature for an entity.
+CREATE OR REPLACE FUNCTION feature_store.get_feature_history(
+    p_entity_id TEXT,
+    p_feature   TEXT,
+    p_from_date DATE DEFAULT NULL
+)
+RETURNS TABLE (event_date DATE, feature_value DOUBLE PRECISION)
 LANGUAGE plpgsql
 AS $$
 BEGIN
@@ -130,83 +110,107 @@ BEGIN
         RAISE EXCEPTION 'Unknown feature: %', p_feature;
     END IF;
     RETURN QUERY EXECUTE format(
-        'SELECT event_cycle, %I FROM feature_store.engine_features_offline WHERE entity_id = $1 ORDER BY event_cycle',
+        'SELECT event_date, %I FROM feature_store.device_features_offline
+          WHERE entity_id = $1 AND ($2 IS NULL OR event_date >= $2)
+          ORDER BY event_date',
         p_feature
-    ) USING p_entity_id;
+    ) USING p_entity_id, p_from_date;
 END;
 $$;
 
 -- Latest feature vector per entity: source for online (Redis) materialization.
 CREATE OR REPLACE VIEW feature_store.v_latest_features AS
 SELECT DISTINCT ON (entity_id) *
-FROM feature_store.engine_features_offline
-ORDER BY entity_id, event_cycle DESC;
+FROM feature_store.device_features_offline
+ORDER BY entity_id, event_date DESC;
 
 -- ---------------------------------------------------------------------
--- AGGREGATED layer (data mart, lessons 13-14): health snapshot per engine
+-- AGGREGATED layer (data mart, lessons 13-14)
 -- ---------------------------------------------------------------------
-DROP MATERIALIZED VIEW IF EXISTS mart.unit_health_snapshot CASCADE;
-CREATE MATERIALIZED VIEW mart.unit_health_snapshot AS
-WITH scored AS (
-    SELECT e.*,
-           AVG((thermal_health_index + pressure_health_index + speed_health_index + flow_health_index) / 4)
-               OVER (PARTITION BY dataset, unit_id ORDER BY cycle ROWS BETWEEN 4 PRECEDING AND CURRENT ROW)
-               AS total_hi_roll5,
-           ROW_NUMBER() OVER (PARTITION BY dataset, unit_id ORDER BY cycle DESC) AS rn
-    FROM enriched.engine_features e
-),
-milestones AS (
-    SELECT dataset, unit_id,
-           MAX(cycle)                                       AS total_cycles,
-           MIN(cycle) FILTER (WHERE total_hi_roll5 >= 1.5)  AS first_warning_cycle,
-           MIN(cycle) FILTER (WHERE total_hi_roll5 >= 3)    AS first_critical_cycle,
-           SUM(will_fail_within_7)                          AS positive_cycles
-    FROM scored
-    GROUP BY dataset, unit_id
-)
-SELECT s.dataset,
-       s.unit_id,
-       m.total_cycles,
-       ROUND(s.thermal_health_index::NUMERIC, 3)  AS thermal_hi,
-       ROUND(s.pressure_health_index::NUMERIC, 3) AS pressure_hi,
-       ROUND(s.speed_health_index::NUMERIC, 3)    AS speed_hi,
-       ROUND(s.flow_health_index::NUMERIC, 3)     AS flow_hi,
-       ROUND(s.total_hi_roll5::NUMERIC, 3)        AS total_hi_roll5,
+
+-- Health snapshot: the latest day of every device, status by anomaly count (rule-based monitoring).
+-- Thresholds from the 2025 healthy days: >= 12 is exceeded on ~11% of them, >= 20 on ~2%.
+DROP MATERIALIZED VIEW IF EXISTS mart.device_health_snapshot CASCADE;
+CREATE MATERIALIZED VIEW mart.device_health_snapshot AS
+SELECT DISTINCT ON (e.device_id)
+       e.device_id,
+       e.entity_id,
+       i.hostname,
+       e.model,
+       e.site_type,
+       e.dataset,
+       e.obs_date                                    AS last_seen,
+       ROUND(e.age_years::NUMERIC, 1)                AS age_years,
+       ROUND(e.power_health_index::NUMERIC, 2)       AS power_hi,
+       ROUND(e.thermal_health_index::NUMERIC, 2)     AS thermal_hi,
+       ROUND(e.ports_health_index::NUMERIC, 2)       AS ports_hi,
+       ROUND(e.optics_health_index::NUMERIC, 2)      AS optics_hi,
+       e.anomaly_count_7d,
        CASE
-           WHEN s.total_hi_roll5 >= 3 THEN 'critical'
-           WHEN s.total_hi_roll5 >= 1.5 THEN 'warning'
+           WHEN e.anomaly_count_7d >= 20 THEN 'critical'
+           WHEN e.anomaly_count_7d >= 12 THEN 'warning'
            ELSE 'normal'
-       END                                        AS health_status,
-       m.first_warning_cycle,
-       m.first_critical_cycle,
-       m.total_cycles - m.first_warning_cycle     AS warning_lead_cycles,
-       m.total_cycles - m.first_critical_cycle    AS critical_lead_cycles,
-       m.positive_cycles,
-       s.fault_modes,
-       s.operating_conditions
-FROM scored s
-JOIN milestones m USING (dataset, unit_id)
-WHERE s.rn = 1;
+       END                                           AS health_status,
+       i.decommission_date
+FROM enriched.device_daily e
+JOIN cleaned.device_inventory i USING (device_id)
+ORDER BY e.device_id, e.obs_date DESC;
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mart_unit_health ON mart.unit_health_snapshot (dataset, unit_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mart_device_health ON mart.device_health_snapshot (device_id);
 
--- Fleet KPI: how early the unsupervised health index warns before failure.
+-- Annualized failure rate (AFR) by model and placement for the history period.
+CREATE OR REPLACE VIEW mart.v_model_reliability AS
+WITH exposure AS (
+    SELECT e.model, e.site_type, COUNT(*) / 365.25 AS device_years, COUNT(DISTINCT e.device_id) AS devices
+    FROM enriched.device_daily e
+    WHERE e.dataset = 'HIST'
+    GROUP BY e.model, e.site_type
+),
+failures AS (
+    SELECT i.model, i.site_type, COUNT(*) AS failures,
+           COUNT(*) FILTER (WHERE t.failure_mode = 'psu')        AS psu,
+           COUNT(*) FILTER (WHERE t.failure_mode = 'thermal')    AS thermal,
+           COUNT(*) FILTER (WHERE t.failure_mode = 'port_surge') AS port_surge,
+           COUNT(*) FILTER (WHERE t.failure_mode = 'optics')     AS optics
+    FROM cleaned.failure_tickets t
+    JOIN cleaned.device_inventory i USING (device_id)
+    WHERE t.dataset = 'HIST'
+    GROUP BY i.model, i.site_type
+)
+SELECT x.model, x.site_type, x.devices,
+       ROUND(x.device_years::NUMERIC, 1)                                       AS device_years,
+       COALESCE(f.failures, 0)                                                 AS failures,
+       ROUND((100.0 * COALESCE(f.failures, 0) / NULLIF(x.device_years, 0))::NUMERIC, 1) AS afr_pct,
+       COALESCE(f.psu, 0) AS psu, COALESCE(f.thermal, 0) AS thermal,
+       COALESCE(f.port_surge, 0) AS port_surge, COALESCE(f.optics, 0) AS optics
+FROM exposure x
+LEFT JOIN failures f USING (model, site_type);
+
+-- How early the rule-based anomaly status warns before a failure ticket.
+CREATE OR REPLACE VIEW mart.v_failure_warning_lead AS
+SELECT t.ticket_id, t.device_id, t.failure_date, t.failure_mode,
+       MIN(e.obs_date) FILTER (WHERE e.anomaly_count_7d >= 12) AS first_warning,
+       t.failure_date - MIN(e.obs_date) FILTER (WHERE e.anomaly_count_7d >= 12) AS warning_lead_days
+FROM cleaned.failure_tickets t
+JOIN enriched.device_daily e
+  ON e.device_id = t.device_id
+ AND e.obs_date BETWEEN t.failure_date - 30 AND t.failure_date - 1
+GROUP BY t.ticket_id, t.device_id, t.failure_date, t.failure_mode;
+
 CREATE OR REPLACE VIEW mart.v_fleet_health_overview AS
-SELECT dataset,
-       COUNT(*)                                             AS units,
-       ROUND(AVG(total_cycles), 1)                          AS avg_life_cycles,
-       ROUND(AVG(warning_lead_cycles), 1)                   AS avg_warning_lead_cycles,
-       PERCENTILE_CONT(0.1) WITHIN GROUP (ORDER BY warning_lead_cycles) AS p10_warning_lead_cycles,
-       ROUND(AVG(critical_lead_cycles), 1)                  AS avg_critical_lead_cycles,
-       ROUND(100.0 * AVG((critical_lead_cycles >= 7)::INT), 1) AS pct_units_critical_7_cycles_ahead
-FROM mart.unit_health_snapshot
-GROUP BY dataset;
+SELECT CASE WHEN GROUPING(failure_mode) = 1 THEN 'ALL' ELSE failure_mode END AS failure_mode,
+       COUNT(*)                                                         AS failures,
+       ROUND(AVG(warning_lead_days), 1)                                 AS avg_warning_lead_days,
+       ROUND(100.0 * AVG((COALESCE(warning_lead_days, 0) >= 7)::INT), 1) AS pct_warned_7_days_ahead
+FROM mart.v_failure_warning_lead
+GROUP BY ROLLUP (failure_mode)
+ORDER BY GROUPING(failure_mode), failure_mode;
 
 CREATE OR REPLACE FUNCTION mart.refresh_all()
 RETURNS VOID
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    REFRESH MATERIALIZED VIEW CONCURRENTLY mart.unit_health_snapshot;
+    REFRESH MATERIALIZED VIEW CONCURRENTLY mart.device_health_snapshot;
 END;
 $$;

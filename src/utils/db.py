@@ -26,7 +26,7 @@ def engine_connect(url: str | None = None):
 
 def run_sql_file(engine: Engine, relative_path: str) -> None:
     """Execute a multi-statement SQL script (PL/pgSQL bodies, format('%I') etc.) without parameter parsing."""
-    sql = (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    sql = (PROJECT_ROOT / relative_path).read_text(encoding="utf-8-sig")
     raw = engine.raw_connection()
     try:
         with raw.cursor() as cur:

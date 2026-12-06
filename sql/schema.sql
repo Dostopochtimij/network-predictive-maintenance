@@ -1,4 +1,4 @@
--- Predictive Maintenance: logical data layers (lesson 70) in PostgreSQL.
+-- Predictive maintenance of access switches: logical data layers (lesson 70) in PostgreSQL.
 -- RAW and FEATURE_STORE are persistent (append/upsert); CLEANED, FEATURES, ENRICHED are
 -- derived and rebuilt by the ETL, so they are re-created on every schema apply.
 
@@ -10,7 +10,8 @@ CREATE SCHEMA IF NOT EXISTS feature_store;
 CREATE SCHEMA IF NOT EXISTS mart;
 
 -- =====================================================================
--- RAW layer: data "as is", immutable (enforced by triggers in layers.sql)
+-- RAW layer: data "as is" from the poller, inventory and service desk,
+-- immutable (triggers in layers.sql); duplicates and glitches are kept.
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS raw.load_batches (
     batch_id         BIGSERIAL PRIMARY KEY,
@@ -23,63 +24,115 @@ CREATE TABLE IF NOT EXISTS raw.load_batches (
     loaded_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS raw.sensor_readings (
+CREATE TABLE IF NOT EXISTS raw.device_inventory (
+    id                  BIGSERIAL PRIMARY KEY,
+    batch_id            BIGINT  NOT NULL REFERENCES raw.load_batches (batch_id),
+    device_id           INTEGER NOT NULL,
+    hostname            TEXT,
+    site_id             INTEGER,
+    model               TEXT,
+    site_type           TEXT,
+    install_date        DATE,
+    decommission_date   DATE,
+    uplink_type         TEXT,
+    ring_member         BOOLEAN,
+    has_ups             BOOLEAN,
+    grounding_ok        BOOLEAN,
+    outdoor_links       INTEGER,
+    replaced_device_id  INTEGER,
+    loaded_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS raw.switch_telemetry (
+    id         BIGSERIAL PRIMARY KEY,
+    batch_id   BIGINT  NOT NULL REFERENCES raw.load_batches (batch_id),
+    dataset    TEXT    NOT NULL,
+    device_id  INTEGER NOT NULL,
+    obs_date   DATE    NOT NULL,
+    firmware   TEXT,
+    temp_c DOUBLE PRECISION, cpu_avg_pct DOUBLE PRECISION, cpu_max_pct DOUBLE PRECISION,
+    mem_used_pct DOUBLE PRECISION, uptime_h DOUBLE PRECISION, reboots DOUBLE PRECISION,
+    port_flaps DOUBLE PRECISION, uplink_flaps DOUBLE PRECISION, storm_events DOUBLE PRECISION,
+    crc_errors DOUBLE PRECISION, cable_faults DOUBLE PRECISION, stp_changes DOUBLE PRECISION,
+    uplink_util_avg_pct DOUBLE PRECISION, uplink_util_max_pct DOUBLE PRECISION, sfp_rx_dbm DOUBLE PRECISION,
+    sfp_tx_dbm DOUBLE PRECISION, poll_success_pct DOUBLE PRECISION,
+    loaded_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_raw_tel_device_date ON raw.switch_telemetry (device_id, obs_date);
+CREATE INDEX IF NOT EXISTS idx_raw_tel_dataset_batch ON raw.switch_telemetry (dataset, batch_id);
+
+-- Service desk tickets: emergency visits with a replaced switch or SFP module (the target source).
+CREATE TABLE IF NOT EXISTS raw.failure_tickets (
     id            BIGSERIAL PRIMARY KEY,
     batch_id      BIGINT  NOT NULL REFERENCES raw.load_batches (batch_id),
     dataset       TEXT    NOT NULL,
-    unit_id       INTEGER NOT NULL,
-    cycle         INTEGER NOT NULL,
-    op_setting_1  DOUBLE PRECISION,
-    op_setting_2  DOUBLE PRECISION,
-    op_setting_3  DOUBLE PRECISION,
-    sensor_1  DOUBLE PRECISION, sensor_2  DOUBLE PRECISION, sensor_3  DOUBLE PRECISION,
-    sensor_4  DOUBLE PRECISION, sensor_5  DOUBLE PRECISION, sensor_6  DOUBLE PRECISION,
-    sensor_7  DOUBLE PRECISION, sensor_8  DOUBLE PRECISION, sensor_9  DOUBLE PRECISION,
-    sensor_10 DOUBLE PRECISION, sensor_11 DOUBLE PRECISION, sensor_12 DOUBLE PRECISION,
-    sensor_13 DOUBLE PRECISION, sensor_14 DOUBLE PRECISION, sensor_15 DOUBLE PRECISION,
-    sensor_16 DOUBLE PRECISION, sensor_17 DOUBLE PRECISION, sensor_18 DOUBLE PRECISION,
-    sensor_19 DOUBLE PRECISION, sensor_20 DOUBLE PRECISION, sensor_21 DOUBLE PRECISION,
-    loaded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (batch_id, unit_id, cycle)
-);
-CREATE INDEX IF NOT EXISTS idx_raw_unit_cycle ON raw.sensor_readings (unit_id, cycle);
-CREATE INDEX IF NOT EXISTS idx_raw_dataset_batch ON raw.sensor_readings (dataset, batch_id);
-
--- Ground truth RUL at the last observed cycle of the operating fleet (test_FD001 / RUL_FD001).
-CREATE TABLE IF NOT EXISTS raw.rul_ground_truth (
-    batch_id   BIGINT  NOT NULL REFERENCES raw.load_batches (batch_id),
-    dataset    TEXT    NOT NULL,
-    unit_id    INTEGER NOT NULL,
-    true_rul   INTEGER NOT NULL,
-    loaded_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (dataset, unit_id)
+    ticket_id     TEXT    NOT NULL,
+    device_id     INTEGER NOT NULL,
+    hostname      TEXT,
+    failure_date  DATE    NOT NULL,
+    failure_mode  TEXT,
+    action        TEXT,
+    description   TEXT,
+    loaded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- =====================================================================
--- CLEANED layer: deduplicated, validated, constant sensors removed
+-- CLEANED layer: deduplicated, validated, normalized categories, imputed
 -- =====================================================================
-DROP TABLE IF EXISTS cleaned.sensor_readings CASCADE;
-CREATE TABLE cleaned.sensor_readings (
+DROP TABLE IF EXISTS cleaned.device_inventory CASCADE;
+CREATE TABLE cleaned.device_inventory (
+    device_id           INTEGER PRIMARY KEY,
+    hostname            TEXT    NOT NULL,
+    site_id             INTEGER NOT NULL,
+    vendor              TEXT    NOT NULL,
+    model               TEXT    NOT NULL,
+    site_type           TEXT    NOT NULL CHECK (site_type IN ('attic', 'stairwell', 'basement', 'node_room')),
+    install_date        DATE    NOT NULL,
+    decommission_date   DATE,
+    uplink_fiber        BOOLEAN NOT NULL,
+    ring_member         BOOLEAN NOT NULL,
+    has_ups             BOOLEAN NOT NULL,
+    grounding_ok        BOOLEAN NOT NULL,
+    outdoor_links       INTEGER NOT NULL,
+    replaced_device_id  INTEGER
+);
+
+DROP TABLE IF EXISTS cleaned.switch_telemetry CASCADE;
+CREATE TABLE cleaned.switch_telemetry (
     dataset          TEXT    NOT NULL,
-    unit_id          INTEGER NOT NULL,
-    cycle            INTEGER NOT NULL,
-    op_setting_1     DOUBLE PRECISION,
-    op_setting_2     DOUBLE PRECISION,
-    op_setting_3     DOUBLE PRECISION,
-    sensor_2  DOUBLE PRECISION, sensor_3  DOUBLE PRECISION, sensor_4  DOUBLE PRECISION,
-    sensor_7  DOUBLE PRECISION, sensor_8  DOUBLE PRECISION, sensor_9  DOUBLE PRECISION,
-    sensor_11 DOUBLE PRECISION, sensor_12 DOUBLE PRECISION, sensor_13 DOUBLE PRECISION,
-    sensor_14 DOUBLE PRECISION, sensor_15 DOUBLE PRECISION, sensor_17 DOUBLE PRECISION,
-    sensor_20 DOUBLE PRECISION, sensor_21 DOUBLE PRECISION,
+    device_id        INTEGER NOT NULL,
+    obs_date         DATE    NOT NULL,
+    day_no           INTEGER NOT NULL,
+    firmware         TEXT,
+    temp_c DOUBLE PRECISION, cpu_avg_pct DOUBLE PRECISION, cpu_max_pct DOUBLE PRECISION,
+    mem_used_pct DOUBLE PRECISION, uptime_h DOUBLE PRECISION, reboots DOUBLE PRECISION,
+    port_flaps DOUBLE PRECISION, uplink_flaps DOUBLE PRECISION, storm_events DOUBLE PRECISION,
+    crc_errors DOUBLE PRECISION, cable_faults DOUBLE PRECISION, stp_changes DOUBLE PRECISION,
+    uplink_util_avg_pct DOUBLE PRECISION, uplink_util_max_pct DOUBLE PRECISION, sfp_rx_dbm DOUBLE PRECISION,
+    sfp_tx_dbm DOUBLE PRECISION, poll_success_pct DOUBLE PRECISION,
     is_outlier       BOOLEAN NOT NULL DEFAULT FALSE,
     source_batch_id  BIGINT  NOT NULL,
     cleaned_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (dataset, unit_id, cycle)
+    PRIMARY KEY (device_id, obs_date)
+);
+CREATE INDEX IF NOT EXISTS idx_cleaned_tel_dataset ON cleaned.switch_telemetry (dataset, obs_date);
+
+DROP TABLE IF EXISTS cleaned.failure_tickets CASCADE;
+CREATE TABLE cleaned.failure_tickets (
+    ticket_id     TEXT    PRIMARY KEY,
+    dataset       TEXT    NOT NULL,
+    device_id     INTEGER NOT NULL,
+    hostname      TEXT,
+    failure_date  DATE    NOT NULL,
+    failure_mode  TEXT    NOT NULL CHECK (failure_mode IN ('psu', 'thermal', 'port_surge', 'optics', 'unknown')),
+    action        TEXT    NOT NULL,
+    description   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS cleaned.cleaning_log (
     run_id         TEXT    NOT NULL,
     step_no        INTEGER NOT NULL,
+    table_name     TEXT    NOT NULL,
     step           TEXT    NOT NULL,
     rule           TEXT    NOT NULL,
     rows_before    INTEGER NOT NULL,
@@ -103,141 +156,163 @@ CREATE TABLE IF NOT EXISTS cleaned.quality_report (
 );
 
 -- =====================================================================
--- FEATURES layer: RUL, target and computed features (rolling, deltas)
+-- FEATURES layer: label (days to the next failure ticket), imputed metrics,
+-- 7/30-day windows, trends and static device attributes
 -- =====================================================================
-DROP TABLE IF EXISTS features.engine_features CASCADE;
-CREATE TABLE features.engine_features (
+DROP TABLE IF EXISTS features.device_daily CASCADE;
+CREATE TABLE features.device_daily (
     dataset             TEXT    NOT NULL,
-    unit_id             INTEGER NOT NULL,
-    cycle               INTEGER NOT NULL,
-    rul                 INTEGER NOT NULL,
-    will_fail_within_7  SMALLINT NOT NULL CHECK (will_fail_within_7 IN (0, 1)),
-    op_setting_1        DOUBLE PRECISION,
-    op_setting_2        DOUBLE PRECISION,
-    sensor_2  DOUBLE PRECISION, sensor_3  DOUBLE PRECISION, sensor_4  DOUBLE PRECISION,
-    sensor_7  DOUBLE PRECISION, sensor_8  DOUBLE PRECISION, sensor_9  DOUBLE PRECISION,
-    sensor_11 DOUBLE PRECISION, sensor_12 DOUBLE PRECISION, sensor_13 DOUBLE PRECISION,
-    sensor_14 DOUBLE PRECISION, sensor_15 DOUBLE PRECISION, sensor_17 DOUBLE PRECISION,
-    sensor_20 DOUBLE PRECISION, sensor_21 DOUBLE PRECISION,
-    sensor_2_roll_mean_5  DOUBLE PRECISION, sensor_3_roll_mean_5  DOUBLE PRECISION,
-    sensor_4_roll_mean_5  DOUBLE PRECISION, sensor_7_roll_mean_5  DOUBLE PRECISION,
-    sensor_11_roll_mean_5 DOUBLE PRECISION, sensor_12_roll_mean_5 DOUBLE PRECISION,
-    sensor_15_roll_mean_5 DOUBLE PRECISION, sensor_17_roll_mean_5 DOUBLE PRECISION,
-    sensor_2_roll_std_5   DOUBLE PRECISION, sensor_4_roll_std_5   DOUBLE PRECISION,
-    sensor_11_roll_std_5  DOUBLE PRECISION,
-    sensor_2_delta  DOUBLE PRECISION, sensor_4_delta  DOUBLE PRECISION,
-    sensor_11_delta DOUBLE PRECISION, sensor_15_delta DOUBLE PRECISION,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (dataset, unit_id, cycle)
+    device_id           INTEGER NOT NULL,
+    obs_date            DATE    NOT NULL,
+    day_no              INTEGER NOT NULL,
+    days_to_failure     INTEGER,
+    will_fail_within_7  SMALLINT CHECK (will_fail_within_7 IN (0, 1)),
+    label_status        TEXT    NOT NULL CHECK (label_status IN ('known', 'censored')),
+    model               TEXT    NOT NULL,
+    site_type           TEXT    NOT NULL,
+    temp_c DOUBLE PRECISION, cpu_avg_pct DOUBLE PRECISION, cpu_max_pct DOUBLE PRECISION,
+    mem_used_pct DOUBLE PRECISION, uptime_h DOUBLE PRECISION, reboots DOUBLE PRECISION,
+    port_flaps DOUBLE PRECISION, uplink_flaps DOUBLE PRECISION, storm_events DOUBLE PRECISION,
+    crc_errors DOUBLE PRECISION, cable_faults DOUBLE PRECISION, stp_changes DOUBLE PRECISION,
+    uplink_util_avg_pct DOUBLE PRECISION, uplink_util_max_pct DOUBLE PRECISION, sfp_rx_dbm DOUBLE PRECISION,
+    sfp_tx_dbm DOUBLE PRECISION, poll_success_pct DOUBLE PRECISION,
+    uptime_days_log DOUBLE PRECISION, reboots_7d DOUBLE PRECISION, port_flaps_7d_log DOUBLE PRECISION,
+    uplink_flaps_7d DOUBLE PRECISION, storm_events_7d_log DOUBLE PRECISION, crc_errors_7d_log DOUBLE PRECISION,
+    cable_fault_days_7d DOUBLE PRECISION, stp_changes_7d DOUBLE PRECISION, temp_max_7d DOUBLE PRECISION,
+    temp_trend_7d DOUBLE PRECISION, cpu_max_7d DOUBLE PRECISION, poll_loss_7d DOUBLE PRECISION,
+    util_max_7d DOUBLE PRECISION, rx_drop_30d DOUBLE PRECISION, tx_drop_30d DOUBLE PRECISION,
+    rx_trend_7d DOUBLE PRECISION, age_years DOUBLE PRECISION, outdoor_links DOUBLE PRECISION,
+    no_grounding DOUBLE PRECISION, has_ups DOUBLE PRECISION, ring_member DOUBLE PRECISION,
+    uplink_fiber DOUBLE PRECISION, site_attic DOUBLE PRECISION, site_basement DOUBLE PRECISION,
+    site_node_room DOUBLE PRECISION, temp_available DOUBLE PRECISION, rx_available DOUBLE PRECISION,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (device_id, obs_date)
 );
-CREATE INDEX IF NOT EXISTS idx_features_label ON features.engine_features (will_fail_within_7);
+CREATE INDEX IF NOT EXISTS idx_features_label ON features.device_daily (will_fail_within_7);
 
 -- =====================================================================
--- ENRICHED layer: selected features + health indices + scraped reference
+-- ENRICHED layer: scraped vendor specs and weather, health indices,
+-- anomaly counts and the selected feature set
 -- =====================================================================
-DROP TABLE IF EXISTS enriched.dataset_reference CASCADE;
-CREATE TABLE enriched.dataset_reference (
-    dataset               TEXT PRIMARY KEY,
-    fleet_train_units     INTEGER,
-    fleet_test_units      INTEGER,
-    n_conditions          INTEGER,
-    operating_conditions  TEXT,
-    n_fault_modes         INTEGER,
-    fault_modes           TEXT,
-    publisher             TEXT,
-    catalog_modified      TEXT,
-    source_url            TEXT NOT NULL,
-    enrichment_source     TEXT NOT NULL,
-    scraped_at            TIMESTAMPTZ NOT NULL
+DROP TABLE IF EXISTS enriched.model_specs CASCADE;
+CREATE TABLE enriched.model_specs (
+    model              TEXT PRIMARY KEY,
+    vendor             TEXT NOT NULL,
+    source_url         TEXT,
+    spec_temp_min_c    DOUBLE PRECISION,
+    spec_temp_max_c    DOUBLE PRECISION NOT NULL,
+    mtbf_hours         DOUBLE PRECISION,
+    power_w            DOUBLE PRECISION,
+    fanless            BOOLEAN NOT NULL,
+    cable_diag         BOOLEAN NOT NULL,
+    ddm                BOOLEAN NOT NULL,
+    enrichment_source  TEXT NOT NULL,
+    scraped_at         TIMESTAMPTZ NOT NULL
 );
 
-DROP TABLE IF EXISTS enriched.sensor_dictionary CASCADE;
-CREATE TABLE enriched.sensor_dictionary (
-    sensor          TEXT PRIMARY KEY,
-    symbol          TEXT NOT NULL,
+DROP TABLE IF EXISTS enriched.weather_daily CASCADE;
+CREATE TABLE enriched.weather_daily (
+    date               DATE PRIMARY KEY,
+    temp_max_c         DOUBLE PRECISION,
+    temp_min_c         DOUBLE PRECISION,
+    precip_mm          DOUBLE PRECISION,
+    wind_gust_kmh      DOUBLE PRECISION,
+    weather_code       INTEGER,
+    thunderstorm       BOOLEAN NOT NULL,
+    enrichment_source  TEXT NOT NULL,
+    scraped_at         TIMESTAMPTZ NOT NULL
+);
+
+DROP TABLE IF EXISTS enriched.metric_dictionary CASCADE;
+CREATE TABLE enriched.metric_dictionary (
+    metric          TEXT PRIMARY KEY,
     description     TEXT NOT NULL,
     unit            TEXT,
     subsystem       TEXT NOT NULL,
-    direction       SMALLINT NOT NULL,
-    healthy_mean    DOUBLE PRECISION,
-    healthy_std     DOUBLE PRECISION,
+    kind            TEXT NOT NULL CHECK (kind IN ('gauge', 'counter')),
+    source          TEXT NOT NULL,
+    valid_min       DOUBLE PRECISION NOT NULL,
+    valid_max       DOUBLE PRECISION NOT NULL,
+    fleet_median    DOUBLE PRECISION,
     selected        BOOLEAN NOT NULL,
     selection_note  TEXT
 );
 
-DROP TABLE IF EXISTS enriched.engine_features CASCADE;
-CREATE TABLE enriched.engine_features (
+DROP TABLE IF EXISTS enriched.device_daily CASCADE;
+CREATE TABLE enriched.device_daily (
     dataset             TEXT    NOT NULL,
-    unit_id             INTEGER NOT NULL,
-    cycle               INTEGER NOT NULL,
-    rul                 INTEGER NOT NULL,
-    will_fail_within_7  SMALLINT NOT NULL,
-    sensor_2  DOUBLE PRECISION, sensor_3  DOUBLE PRECISION, sensor_4  DOUBLE PRECISION,
-    sensor_7  DOUBLE PRECISION, sensor_8  DOUBLE PRECISION, sensor_9  DOUBLE PRECISION,
-    sensor_11 DOUBLE PRECISION, sensor_12 DOUBLE PRECISION, sensor_13 DOUBLE PRECISION,
-    sensor_15 DOUBLE PRECISION, sensor_17 DOUBLE PRECISION, sensor_20 DOUBLE PRECISION,
-    sensor_21 DOUBLE PRECISION,
-    sensor_2_roll_mean_5  DOUBLE PRECISION, sensor_3_roll_mean_5  DOUBLE PRECISION,
-    sensor_4_roll_mean_5  DOUBLE PRECISION, sensor_7_roll_mean_5  DOUBLE PRECISION,
-    sensor_11_roll_mean_5 DOUBLE PRECISION, sensor_12_roll_mean_5 DOUBLE PRECISION,
-    sensor_15_roll_mean_5 DOUBLE PRECISION, sensor_17_roll_mean_5 DOUBLE PRECISION,
-    sensor_2_roll_std_5   DOUBLE PRECISION, sensor_4_roll_std_5   DOUBLE PRECISION,
-    sensor_11_roll_std_5  DOUBLE PRECISION,
-    sensor_2_delta  DOUBLE PRECISION, sensor_4_delta  DOUBLE PRECISION,
-    sensor_11_delta DOUBLE PRECISION, sensor_15_delta DOUBLE PRECISION,
-    thermal_health_index   DOUBLE PRECISION,
-    pressure_health_index  DOUBLE PRECISION,
-    speed_health_index     DOUBLE PRECISION,
-    flow_health_index      DOUBLE PRECISION,
-    fault_modes            TEXT,
-    operating_conditions   TEXT,
-    n_fault_modes          INTEGER,
-    n_conditions           INTEGER,
-    fleet_train_units      INTEGER,
-    enriched_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (dataset, unit_id, cycle)
+    entity_id           TEXT    NOT NULL,
+    device_id           INTEGER NOT NULL,
+    obs_date            DATE    NOT NULL,
+    days_to_failure     INTEGER,
+    will_fail_within_7  SMALLINT,
+    label_status        TEXT    NOT NULL,
+    model               TEXT    NOT NULL,
+    site_type           TEXT    NOT NULL,
+    spec_temp_max_c     DOUBLE PRECISION,
+    temp_c DOUBLE PRECISION, cpu_avg_pct DOUBLE PRECISION, cpu_max_pct DOUBLE PRECISION,
+    mem_used_pct DOUBLE PRECISION, uptime_h DOUBLE PRECISION, reboots DOUBLE PRECISION,
+    port_flaps DOUBLE PRECISION, uplink_flaps DOUBLE PRECISION, storm_events DOUBLE PRECISION,
+    crc_errors DOUBLE PRECISION, cable_faults DOUBLE PRECISION, stp_changes DOUBLE PRECISION,
+    uplink_util_avg_pct DOUBLE PRECISION, uplink_util_max_pct DOUBLE PRECISION, sfp_rx_dbm DOUBLE PRECISION,
+    sfp_tx_dbm DOUBLE PRECISION, poll_success_pct DOUBLE PRECISION,
+    uptime_days_log DOUBLE PRECISION, reboots_7d DOUBLE PRECISION, port_flaps_7d_log DOUBLE PRECISION,
+    uplink_flaps_7d DOUBLE PRECISION, storm_events_7d_log DOUBLE PRECISION, crc_errors_7d_log DOUBLE PRECISION,
+    cable_fault_days_7d DOUBLE PRECISION, stp_changes_7d DOUBLE PRECISION, temp_max_7d DOUBLE PRECISION,
+    temp_trend_7d DOUBLE PRECISION, cpu_max_7d DOUBLE PRECISION, poll_loss_7d DOUBLE PRECISION,
+    rx_drop_30d DOUBLE PRECISION, tx_drop_30d DOUBLE PRECISION, rx_trend_7d DOUBLE PRECISION,
+    age_years DOUBLE PRECISION, outdoor_links DOUBLE PRECISION, no_grounding DOUBLE PRECISION,
+    has_ups DOUBLE PRECISION, ring_member DOUBLE PRECISION, uplink_fiber DOUBLE PRECISION,
+    site_attic DOUBLE PRECISION, site_basement DOUBLE PRECISION, site_node_room DOUBLE PRECISION,
+    temp_available DOUBLE PRECISION, rx_available DOUBLE PRECISION, fanless DOUBLE PRECISION,
+    temp_margin_c DOUBLE PRECISION, outdoor_temp_max_c DOUBLE PRECISION, thunder_3d DOUBLE PRECISION,
+    thunder_days_30d DOUBLE PRECISION, power_health_index DOUBLE PRECISION, thermal_health_index DOUBLE PRECISION,
+    ports_health_index DOUBLE PRECISION, optics_health_index DOUBLE PRECISION, anomaly_count DOUBLE PRECISION,
+    anomaly_count_7d DOUBLE PRECISION,
+    enriched_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (device_id, obs_date)
 );
+CREATE INDEX IF NOT EXISTS idx_enriched_dataset ON enriched.device_daily (dataset, obs_date);
 
 -- =====================================================================
--- FEATURE STORE (offline): entity x event, registry of features
+-- FEATURE STORE (offline): entity (switch) x event date, registry of features
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS feature_store.feature_registry (
     feature_name    TEXT PRIMARY KEY,
+    feature_group   TEXT NOT NULL,
     dtype           TEXT NOT NULL DEFAULT 'double precision',
     description     TEXT NOT NULL,
     source_layer    TEXT NOT NULL,
     transformation  TEXT NOT NULL,
-    entity          TEXT NOT NULL DEFAULT 'engine',
+    entity          TEXT NOT NULL DEFAULT 'switch',
     version         INTEGER NOT NULL DEFAULT 1,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     owner           TEXT NOT NULL DEFAULT 'ml-team',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS feature_store.engine_features_offline (
-    entity_id        TEXT    NOT NULL,
-    event_cycle      INTEGER NOT NULL,
-    sensor_2  DOUBLE PRECISION, sensor_3  DOUBLE PRECISION, sensor_4  DOUBLE PRECISION,
-    sensor_7  DOUBLE PRECISION, sensor_8  DOUBLE PRECISION, sensor_9  DOUBLE PRECISION,
-    sensor_11 DOUBLE PRECISION, sensor_12 DOUBLE PRECISION, sensor_13 DOUBLE PRECISION,
-    sensor_15 DOUBLE PRECISION, sensor_17 DOUBLE PRECISION, sensor_20 DOUBLE PRECISION,
-    sensor_21 DOUBLE PRECISION,
-    sensor_2_roll_mean_5  DOUBLE PRECISION, sensor_3_roll_mean_5  DOUBLE PRECISION,
-    sensor_4_roll_mean_5  DOUBLE PRECISION, sensor_7_roll_mean_5  DOUBLE PRECISION,
-    sensor_11_roll_mean_5 DOUBLE PRECISION, sensor_12_roll_mean_5 DOUBLE PRECISION,
-    sensor_15_roll_mean_5 DOUBLE PRECISION, sensor_17_roll_mean_5 DOUBLE PRECISION,
-    sensor_2_roll_std_5   DOUBLE PRECISION, sensor_4_roll_std_5   DOUBLE PRECISION,
-    sensor_11_roll_std_5  DOUBLE PRECISION,
-    sensor_2_delta  DOUBLE PRECISION, sensor_4_delta  DOUBLE PRECISION,
-    sensor_11_delta DOUBLE PRECISION, sensor_15_delta DOUBLE PRECISION,
-    thermal_health_index   DOUBLE PRECISION,
-    pressure_health_index  DOUBLE PRECISION,
-    speed_health_index     DOUBLE PRECISION,
-    flow_health_index      DOUBLE PRECISION,
+CREATE TABLE IF NOT EXISTS feature_store.device_features_offline (
+    entity_id   TEXT NOT NULL,
+    event_date  DATE NOT NULL,
+    cpu_avg_pct DOUBLE PRECISION, uplink_util_avg_pct DOUBLE PRECISION, poll_success_pct DOUBLE PRECISION,
+    sfp_rx_dbm DOUBLE PRECISION, uptime_days_log DOUBLE PRECISION, reboots_7d DOUBLE PRECISION,
+    port_flaps_7d_log DOUBLE PRECISION, uplink_flaps_7d DOUBLE PRECISION, storm_events_7d_log DOUBLE PRECISION,
+    crc_errors_7d_log DOUBLE PRECISION, cable_fault_days_7d DOUBLE PRECISION, stp_changes_7d DOUBLE PRECISION,
+    temp_max_7d DOUBLE PRECISION, temp_trend_7d DOUBLE PRECISION, cpu_max_7d DOUBLE PRECISION,
+    poll_loss_7d DOUBLE PRECISION, rx_drop_30d DOUBLE PRECISION, tx_drop_30d DOUBLE PRECISION,
+    rx_trend_7d DOUBLE PRECISION, age_years DOUBLE PRECISION, outdoor_links DOUBLE PRECISION,
+    no_grounding DOUBLE PRECISION, has_ups DOUBLE PRECISION, ring_member DOUBLE PRECISION,
+    uplink_fiber DOUBLE PRECISION, site_attic DOUBLE PRECISION, site_basement DOUBLE PRECISION,
+    site_node_room DOUBLE PRECISION, temp_available DOUBLE PRECISION, rx_available DOUBLE PRECISION,
+    fanless DOUBLE PRECISION, temp_margin_c DOUBLE PRECISION, outdoor_temp_max_c DOUBLE PRECISION,
+    thunder_3d DOUBLE PRECISION, thunder_days_30d DOUBLE PRECISION, power_health_index DOUBLE PRECISION,
+    thermal_health_index DOUBLE PRECISION, ports_health_index DOUBLE PRECISION, optics_health_index DOUBLE PRECISION,
+    anomaly_count DOUBLE PRECISION, anomaly_count_7d DOUBLE PRECISION,
     feature_version  INTEGER NOT NULL DEFAULT 1,
     source           TEXT    NOT NULL DEFAULT 'batch' CHECK (source IN ('batch', 'stream')),
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (entity_id, event_cycle)
+    PRIMARY KEY (entity_id, event_date)
 );
-CREATE INDEX IF NOT EXISTS idx_fs_offline_source ON feature_store.engine_features_offline (source);
+CREATE INDEX IF NOT EXISTS idx_fs_offline_source ON feature_store.device_features_offline (source);
