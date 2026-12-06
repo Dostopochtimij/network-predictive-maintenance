@@ -1,10 +1,12 @@
-# Model card: Predictive Maintenance
+# Model card: отказ турбовентиляторного двигателя в горизонте 7 циклов
 
-- **Model:** lightgbm_hpo
-- **Threshold:** 0.0800
-- **Recall:** 0.8750
-- **FPR:** 0.0104
-- **F1:** 0.8163
-- **ROC-AUC:** 0.9951940542504238
-- **Features:** 31
-- **Artifact:** `final_model.joblib`
+- **Модель:** `logistic_regression_hpo` v2.0.0, обучена 2026-12-06T11:17:12 UTC
+- **Данные:** NASA C-MAPSS FD001, 80 двигателей train / 20 test (разбиение по unit_id)
+- **Признаки:** 32 (13 сенсоров, 15 оконных/дельта, 4 индекса здоровья подсистем)
+- **Порог:** 0.135 (минимум ожидаемой стоимости FN:FP = 10:1 на out-of-fold предсказаниях train при Recall ≥ 0.85 и FPR < 0.15 на худшем фолде)
+- **Recall:** 0.963 (95% CI 0.938–0.988), цель ≥ 0.85
+- **FPR:** 0.0218 (95% CI 0.0127–0.0318), цель < 0.15
+- **Precision / F1 / PR-AUC / ROC-AUC:** 0.631 / 0.762 / 0.914 / 0.9961
+- **Latency (1 запрос):** p50 1.35 мс, p95 1.96 мс, цель < 50 мс
+- **Ограничения:** один режим работы и один тип отказа (FD001); при дрейфе (PSI > 0.25) требуется переобучение.
+- **Артефакты:** `final_model.joblib`, `baseline_model.joblib`, `training_profile.json`, `reference_stats.json`, `requirements-model.txt`

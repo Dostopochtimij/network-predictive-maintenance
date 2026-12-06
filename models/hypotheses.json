@@ -1,0 +1,140 @@
+{
+  "H1": {
+    "statement": "Инженерные признаки (скользящие окна, дельты, индексы здоровья подсистем) повышают PR-AUC относительно сырых сенсоров",
+    "criterion": "нижняя граница 95% bootstrap-CI для ΔPR-AUC (по двигателям) > 0",
+    "raw_features": {
+      "cv_pr_auc": 0.9025876657275651,
+      "test": {
+        "recall": 0.9625,
+        "fpr": 0.0266,
+        "precision": 0.5833,
+        "f1": 0.7264,
+        "pr_auc": 0.8894,
+        "roc_auc": 0.9951,
+        "cost_per_1000": 39.6363
+      }
+    },
+    "engineered_features": {
+      "cv_pr_auc": 0.9327094785309828,
+      "test": {
+        "recall": 0.9625,
+        "fpr": 0.0218,
+        "precision": 0.6311,
+        "f1": 0.7624,
+        "pr_auc": 0.9139,
+        "roc_auc": 0.9961,
+        "cost_per_1000": 34.9732
+      }
+    },
+    "fold_test": {
+      "u_statistic": 25.0,
+      "p_value": 0.003968253968253968
+    },
+    "delta_pr_auc": {
+      "diff": 0.024503449478704198,
+      "ci_low": 0.010983302024108738,
+      "ci_high": 0.04139510128022525,
+      "p_value_one_sided": 0.0
+    },
+    "confirmed": true
+  },
+  "H2": {
+    "statement": "Градиентный бустинг (LightGBM после HPO) превосходит baseline логистическую регрессию",
+    "criterion": "McNemar p < 0.05 при большем числе исправленных ошибок и CI(ΔPR-AUC) > 0",
+    "baseline": {
+      "cv_pr_auc": 0.919714243457004,
+      "test": {
+        "recall": 0.9625,
+        "fpr": 0.0242,
+        "precision": 0.6063,
+        "f1": 0.744,
+        "pr_auc": 0.9154,
+        "roc_auc": 0.996,
+        "cost_per_1000": 37.3047
+      }
+    },
+    "lightgbm_hpo": {
+      "cv_pr_auc": 0.9213281893940112,
+      "test": {
+        "recall": 0.9688,
+        "fpr": 0.0249,
+        "precision": 0.6008,
+        "f1": 0.7416,
+        "pr_auc": 0.908,
+        "roc_auc": 0.9956,
+        "cost_per_1000": 35.6727
+      }
+    },
+    "mcnemar": {
+      "b_only_correct": 22,
+      "a_only_correct": 24,
+      "p_value": 0.8829959121223965
+    },
+    "delta_pr_auc": {
+      "diff": -0.00733017991691165,
+      "ci_low": -0.03247722885239028,
+      "ci_high": 0.01390405440268031,
+      "p_value_one_sided": 0.703
+    },
+    "confirmed": false
+  },
+  "H3": {
+    "statement": "Порог, подобранный по стоимости ошибок (FN:FP = 10:1) на OOF-предсказаниях, снижает ожидаемые потери относительно порога 0.5 при соблюдении Recall ≥ 0.85 и FPR < 0.15",
+    "criterion": "верхняя граница 95% bootstrap-CI для Δстоимости (tuned − 0.5) < 0 и бизнес-ограничения выполнены",
+    "threshold_default": {
+      "threshold": 0.5,
+      "recall": 0.85,
+      "fpr": 0.0078,
+      "precision": 0.8095,
+      "f1": 0.8293,
+      "pr_auc": 0.9139,
+      "roc_auc": 0.9961,
+      "cost_per_1000": 63.418
+    },
+    "threshold_tuned": {
+      "threshold": 0.135,
+      "recall": 0.9625,
+      "fpr": 0.0218,
+      "precision": 0.6311,
+      "f1": 0.7624,
+      "pr_auc": 0.9139,
+      "roc_auc": 0.9961,
+      "cost_per_1000": 34.9732
+    },
+    "delta_cost_per_1000": {
+      "diff": -28.44485894147821,
+      "ci_low": -52.65312730850003,
+      "ci_high": -5.452986312669213,
+      "p_value_one_sided": 0.992
+    },
+    "recall_binomial_vs_0_85": {
+      "detected": 154,
+      "positives": 160,
+      "p_value": 4.126293499370914e-06
+    },
+    "confirmed": true
+  },
+  "H4": {
+    "statement": "Нейросеть (MLP) превосходит градиентный бустинг (LightGBM) по PR-AUC на табличных сенсорных данных",
+    "criterion": "Mann-Whitney U по PR-AUC на 5 фолдах GroupKFold, p < 0.05 (MLP > LightGBM)",
+    "mlp_cv_pr_auc": [
+      0.8718596707759546,
+      0.9293892628376806,
+      0.8874639915943902,
+      0.880736095998142,
+      0.8893625173832534
+    ],
+    "lightgbm_cv_pr_auc": [
+      0.9086646052170284,
+      0.9327739024510135,
+      0.9375148833750462,
+      0.9116125690478688,
+      0.9160749868790992
+    ],
+    "mann_whitney": {
+      "u_statistic": 3.0,
+      "p_value": 0.9841269841269841
+    },
+    "confirmed": false
+  }
+}

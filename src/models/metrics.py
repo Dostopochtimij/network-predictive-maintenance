@@ -1,4 +1,4 @@
-"""Classification metrics tailored to PdM business constraints."""
+"""Classification metrics and operating-threshold selection for the PdM business constraints."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
     precision_score,
@@ -14,11 +16,23 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
+TARGET_RECALL = 0.85
+MAX_FPR = 0.15
+# Business assumption: a missed failure (unplanned downtime, secondary damage) costs about ten
+# times more than a false alarm (an unnecessary inspection).
+COST_FN = 10.0
+COST_FP = 1.0
+
+
+def expected_cost(y_true, y_pred, per: int = 1000) -> float:
+    """Cost of errors per `per` engine-cycles."""
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return float((COST_FN * fn + COST_FP * fp) / max(1, tn + fp + fn + tp) * per)
+
 
 def false_positive_rate(y_true, y_pred) -> float:
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
-    denom = tn + fp
-    return float(fp / denom) if denom else 0.0
+    tn, fp, _, _ = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return float(fp / (tn + fp)) if (tn + fp) else 0.0
 
 
 def classification_report_dict(y_true, y_pred, y_proba=None) -> dict[str, Any]:
@@ -28,42 +42,69 @@ def classification_report_dict(y_true, y_pred, y_proba=None) -> dict[str, Any]:
         "recall": float(recall_score(y_true, y_pred, zero_division=0)),
         "f1": float(f1_score(y_true, y_pred, zero_division=0)),
         "fpr": false_positive_rate(y_true, y_pred),
+        "cost_per_1000": expected_cost(y_true, y_pred),
         "confusion_matrix": confusion_matrix(y_true, y_pred, labels=[0, 1]).tolist(),
     }
-    if y_proba is not None:
-        try:
-            out["roc_auc"] = float(roc_auc_score(y_true, y_proba))
-        except ValueError:
-            out["roc_auc"] = None
+    if y_proba is not None and len(np.unique(y_true)) == 2:
+        out["roc_auc"] = float(roc_auc_score(y_true, y_proba))
+        out["pr_auc"] = float(average_precision_score(y_true, y_proba))
+        if np.min(y_proba) >= 0 and np.max(y_proba) <= 1:
+            out["brier"] = float(brier_score_loss(y_true, y_proba))
     return out
+
+
+def meets_business_targets(metrics: dict[str, Any]) -> bool:
+    return metrics["recall"] >= TARGET_RECALL and metrics["fpr"] < MAX_FPR
+
+
+def _rates(y_true: np.ndarray, y_proba: np.ndarray, thresholds: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    pos = y_true == 1
+    pred = y_proba[None, :] >= thresholds[:, None]
+    tp = (pred & pos).sum(axis=1)
+    fp = (pred & ~pos).sum(axis=1)
+    recall = tp / max(1, pos.sum())
+    fpr = fp / max(1, (~pos).sum())
+    precision = np.divide(tp, tp + fp, out=np.zeros(len(thresholds)), where=(tp + fp) > 0)
+    return recall, fpr, precision
 
 
 def select_threshold(
     y_true,
     y_proba,
-    min_recall: float = 0.85,
-    max_fpr: float = 0.15,
+    folds=None,
+    min_recall: float = TARGET_RECALL,
+    max_fpr: float = MAX_FPR,
 ) -> tuple[float, dict[str, Any]]:
-    """Pick operating threshold satisfying recall/FPR constraints when possible."""
-    thresholds = np.linspace(0.01, 0.99, 99)
-    candidates = []
-    fallback = []
-    for t in thresholds:
-        y_pred = (y_proba >= t).astype(int)
-        metrics = classification_report_dict(y_true, y_pred, y_proba)
-        metrics["threshold"] = float(t)
-        fallback.append(metrics)
-        if metrics["recall"] >= min_recall and metrics["fpr"] <= max_fpr:
-            candidates.append(metrics)
+    """Operating threshold under the business constraints.
 
-    if candidates:
-        # Maximize F1 among feasible points
-        best = max(candidates, key=lambda m: m["f1"])
-        return best["threshold"], best
+    With `folds` (fold id of every out-of-fold prediction) the constraints must hold in the
+    worst fold, not only on average: recall >= min_recall and FPR < max_fpr in every fold.
+    Among feasible thresholds the one with the minimal expected error cost (COST_FN * FN +
+    COST_FP * FP) is taken. Without a feasible point, the threshold closest to the constraints
+    is returned.
+    """
+    y_true = np.asarray(y_true).astype(int)
+    y_proba = np.asarray(y_proba, dtype=float)
+    thresholds = np.round(np.concatenate([np.arange(0.0005, 0.005, 0.0005), np.arange(0.005, 1.0, 0.005)]), 4)
+    recall, fpr, _ = _rates(y_true, y_proba, thresholds)
+    n_pos, n_neg = int((y_true == 1).sum()), int((y_true == 0).sum())
+    cost = COST_FN * (1 - recall) * n_pos + COST_FP * fpr * n_neg
 
-    # Pareto-ish fallback: minimize distance to (recall=min_recall, fpr=max_fpr)
-    def dist(m: dict[str, Any]) -> float:
-        return (max(0.0, min_recall - m["recall"]) ** 2) + (max(0.0, m["fpr"] - max_fpr) ** 2)
+    worst_recall, worst_fpr = recall.copy(), fpr.copy()
+    if folds is not None:
+        folds = np.asarray(folds)
+        per_fold = [_rates(y_true[folds == f], y_proba[folds == f], thresholds) for f in np.unique(folds)]
+        worst_recall = np.min([r for r, _, _ in per_fold], axis=0)
+        worst_fpr = np.max([p for _, p, _ in per_fold], axis=0)
 
-    best = min(fallback, key=dist)
-    return best["threshold"], best
+    feasible = (worst_recall >= min_recall) & (worst_fpr < max_fpr)
+    if feasible.any():
+        idx = int(np.flatnonzero(feasible)[np.argmin(cost[feasible])])
+    else:
+        dist = np.maximum(0, min_recall - worst_recall) ** 2 + np.maximum(0, worst_fpr - max_fpr) ** 2
+        idx = int(np.argmin(dist))
+
+    thr = float(thresholds[idx])
+    info = classification_report_dict(y_true, (y_proba >= thr).astype(int), y_proba)
+    info.update(threshold=thr, worst_fold_recall=float(worst_recall[idx]), worst_fold_fpr=float(worst_fpr[idx]))
+    return thr, info
