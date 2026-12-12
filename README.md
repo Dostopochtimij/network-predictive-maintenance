@@ -36,7 +36,7 @@ predictive_maintenance/
 ├── deployment/     Dockerfile, docker-compose.yml
 ├── models/         final_model.joblib, baseline_model.joblib, профили, метрики, model_card.md, requirements-model.txt
 ├── notebooks/      01 данные и EDA · 02 baseline · 03 эксперименты и HPO · 04 финальная модель и мониторинг
-├── scripts/        генерация ноутбуков, диаграммы; материализация Redis
+├── scripts/        генерация ноутбуков; материализация Redis
 ├── sql/            schema.sql (слои), layers.sql (триггеры, функции feature store, витрина), queries.sql
 ├── src/            data (генератор, каталог моделей, очистка, признаки, качество), feature_store, models, monitoring, etl_pipeline.py
 ├── streaming/      Kafka: topics, producer, consumer
