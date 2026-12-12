@@ -58,3 +58,7 @@ logs/
 # Docker volumes
 pgdata/
 redisdata/
+
+# Local deliverables (report/presentation) — not published
+docs/
+
