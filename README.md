@@ -23,22 +23,9 @@
 | Инференс p95 | < 50 мс | 18 мс (модель), 22 мс (API в Docker с Redis) |
 | Январь 2026 (out-of-time) | — | 5 из 5 отказов, FPR 0.044 |
 
-Финальная модель — **Random Forest после HPO** (порог 0.0011). Её сравнивали с логистической регрессией (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Гипотеза H3 (порог под бизнес-ограничения против 0.5) подтверждена. H1 (инженерные признаки) и H4 (веб-обогащение) статистически не подтверждены. H2 (бустинг лучше LR) отклонена. Подробности — в [отчёте](docs/report.pdf).
+Финальная модель — **Random Forest после HPO** (порог 0.0011). Её сравнивали с логистической регрессией (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Гипотеза H3 (порог под бизнес-ограничения против 0.5) подтверждена. H1 (инженерные признаки) и H4 (веб-обогащение) статистически не подтверждены. H2 (бустинг лучше LR) отклонена. Карточка модели — [models/model_card.md](models/model_card.md); аналитические SQL — [sql/queries.sql](sql/queries.sql).
 
 **Данные синтетические.** Публичного размеченного датасета отказов коммутаторов нет. Генератор `src/data/simulator.py` моделирует 500 площадок и 588 устройств за 2025 – январь 2026. Он использует реальную погоду Москвы (Open-Meteo) и характеристики моделей с сайтов производителей. Механизмы отказа: БП, перегрев, грозовой пробой, деградация SFP и внезапные отказы. Сырые файлы получают дефекты реального поллера: дубли, пропуски, глюки датчиков, разнобой написаний.
-
-## Документы
-
-| Документ | Содержание |
-|---|---|
-| [docs/report.pdf](docs/report.pdf) ([md](docs/report.md)) | отчёт ИА: 7 разделов |
-| [docs/presentation.pdf](docs/presentation.pdf) ([pptx](docs/presentation.pptx)) | презентация по шаблону курса |
-| [docs/requirements.md](docs/requirements.md) | бизнес- и ML-метрики, FR/NFR, допущения |
-| [docs/architecture.md](docs/architecture.md), [architecture.png](docs/architecture.png) | компоненты, потоки данных, API, надёжность потока, мониторинг |
-| [docs/experiments.md](docs/experiments.md) | гипотезы H1–H4, сравнение моделей, план A/B |
-| [docs/self_assessment.md](docs/self_assessment.md) | соответствие критериям оценивания |
-| [models/model_card.md](models/model_card.md) | карточка финальной модели |
-| [sql/queries.sql](sql/queries.sql) | аналитические запросы к слоям |
 
 ## Структура
 
@@ -47,10 +34,9 @@ predictive_maintenance/
 ├── api/            FastAPI: схемы Pydantic, прогноз, топ риска парка, мониторинг
 ├── data/           raw (генерируется, не в git), reference (снимки даташитов и погоды), samples (10 устройств), processed
 ├── deployment/     Dockerfile, docker-compose.yml
-├── docs/           отчёт, презентация, требования, архитектура, эксперименты, figures/
 ├── models/         final_model.joblib, baseline_model.joblib, профили, метрики, model_card.md, requirements-model.txt
 ├── notebooks/      01 данные и EDA · 02 baseline · 03 эксперименты и HPO · 04 финальная модель и мониторинг
-├── scripts/        генерация ноутбуков, диаграммы, отчёта, презентации; материализация Redis
+├── scripts/        генерация ноутбуков, диаграммы; материализация Redis
 ├── sql/            schema.sql (слои), layers.sql (триггеры, функции feature store, витрина), queries.sql
 ├── src/            data (генератор, каталог моделей, очистка, признаки, качество), feature_store, models, monitoring, etl_pipeline.py
 ├── streaming/      Kafka: topics, producer, consumer
@@ -115,14 +101,11 @@ curl http://localhost:8000/monitoring/metrics
 
 Весь pipeline можно запустить в контейнерах: `docker compose -f deployment/docker-compose.yml --profile pipeline run --rm etl` (аналогично `trainer`, `materialize`).
 
-### 5. Тесты, ноутбуки, документы
+### 5. Тесты и ноутбуки
 
 ```powershell
 pytest                                   # 146 тестов, покрытие 85 % (порог 60 %); integration пропускаются без Docker-стека (unit: 83 %)
 python scripts/build_notebooks.py; jupyter nbconvert --to notebook --execute --inplace notebooks/*.ipynb
-python scripts/make_architecture_png.py
-python scripts/export_report_pdf.py      # report.md → report.pdf (Edge headless)
-python scripts/build_presentation.py     # шаблон курса → presentation.pptx + presentation.pdf
 ```
 
 ## Ключевые решения
