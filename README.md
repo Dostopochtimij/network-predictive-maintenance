@@ -1,5 +1,7 @@
 # Predictive Maintenance: прогноз отказа коммутатора доступа за 7 суток
 
+Репозиторий: https://github.com/Dostopochtimij/network-predictive-maintenance
+
 Итоговая аттестация по курсу «Инженер-архитектор в сфере искусственного интеллекта». Тема: Predictive Maintenance сетевого оборудования.
 
 Система каждый день по телеметрии SNMP/syslog оценивает для каждого коммутатора вероятность отказа в ближайшие 7 суток, то есть аварийной замены коммутатора или SFP. Парк — D-Link DES-1100-24 / 1210-28/ME / 1228/ME / 3052 / 3200-28 и TP-Link T2600G-28TS / T2700G-28TQ.
@@ -23,22 +25,22 @@
 | Инференс p95 | < 50 мс | 18 мс (модель), 22 мс (API в Docker с Redis) |
 | Январь 2026 (out-of-time) | — | 5 из 5 отказов, FPR 0.044 |
 
-Финальная модель — **Random Forest после HPO** (порог 0.0011). Её сравнивали с логистической регрессией (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Гипотеза H3 (порог под бизнес-ограничения против 0.5) подтверждена. H1 (инженерные признаки) и H4 (веб-обогащение) статистически не подтверждены. H2 (бустинг лучше LR) отклонена. Карточка модели — [models/model_card.md](models/model_card.md); аналитические SQL — [sql/queries.sql](sql/queries.sql).
+Финальная модель — **Random Forest после HPO** (порог 0.0011). Сравнивались логистическая регрессия (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Карточка модели — [models/model_card.md](models/model_card.md); аналитические SQL — [sql/queries.sql](sql/queries.sql). Артефакты обучения уже лежат в `models/` — переобучение для запуска API не обязательно.
 
 **Данные синтетические.** Публичного размеченного датасета отказов коммутаторов нет. Генератор `src/data/simulator.py` моделирует 500 площадок и 588 устройств за 2025 – январь 2026. Он использует реальную погоду Москвы (Open-Meteo) и характеристики моделей с сайтов производителей. Механизмы отказа: БП, перегрев, грозовой пробой, деградация SFP и внезапные отказы. Сырые файлы получают дефекты реального поллера: дубли, пропуски, глюки датчиков, разнобой написаний.
 
 ## Структура
 
 ```
-predictive_maintenance/
+network-predictive-maintenance/
 ├── api/            FastAPI: схемы Pydantic, прогноз, топ риска парка, мониторинг
 ├── data/           raw (генерируется, не в git), reference (снимки даташитов и погоды), samples (10 устройств), processed
 ├── deployment/     Dockerfile, docker-compose.yml
-├── models/         final_model.joblib, baseline_model.joblib, профили, метрики, model_card.md, requirements-model.txt
+├── models/         final_model.joblib, baseline_model.joblib, профили, метрики, model_card.md
 ├── notebooks/      01 данные и EDA · 02 baseline · 03 эксперименты и HPO · 04 финальная модель и мониторинг
-├── scripts/        генерация ноутбуков; материализация Redis
-├── sql/            schema.sql (слои), layers.sql (триггеры, функции feature store, витрина), queries.sql
-├── src/            data (генератор, каталог моделей, очистка, признаки, качество), feature_store, models, monitoring, etl_pipeline.py
+├── scripts/        materialize_online.py · build_notebooks.py
+├── sql/            schema.sql, layers.sql, queries.sql
+├── src/            data, feature_store, models, monitoring, etl_pipeline.py
 ├── streaming/      Kafka: topics, producer, consumer
 └── tests/          unit + integration (146 тестов)
 ```
@@ -48,7 +50,8 @@ predictive_maintenance/
 ### 1. Окружение
 
 ```powershell
-cd predictive_maintenance
+git clone https://github.com/Dostopochtimij/network-predictive-maintenance.git
+cd network-predictive-maintenance
 py -3.13 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements-dev.txt     # runtime: requirements.txt
@@ -60,8 +63,9 @@ copy .env.example .env                  # секреты только в .env
 ```powershell
 docker compose -f deployment/docker-compose.yml up -d postgres redis kafka
 python -m src.etl_pipeline              # генерация парка (seed 42) → raw → cleaned → features → enriched → feature store → mart
-python -m src.models.train --n-iter 10  # 4 модели × HPO, гипотезы, A/B, out-of-time, артефакты (~35 мин)
 python scripts/materialize_online.py    # последние векторы признаков и история 36 суток → Redis
+# опционально (~35 мин), если нужно переобучить:
+# python -m src.models.train --n-iter 10
 ```
 
 PostgreSQL проброшен на порт **5433**, чтобы не конфликтовать с локальным сервером. Без БД можно собрать только локальные файлы: `python -m src.etl_pipeline --skip-db`. Снимки даташитов и погоды обновляются командой `python -m src.feature_store.enrichment --refresh-snapshots`: web scraping dlink.ru и tp-link.com плюс Open-Meteo.
@@ -75,7 +79,7 @@ curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -
 curl "http://localhost:8000/fleet/top-risk?limit=10"
 ```
 
-Документация OpenAPI: http://localhost:8000/docs. Эндпоинты:
+OpenAPI (Swagger): http://localhost:8000/docs. Эндпоинты:
 - `/health`, `/model/info`;
 - `/predict` (по `entity_id` или вектору), `/predict/reading` (суточное показание), `/predict/batch`;
 - `/fleet/top-risk`, `/features/{entity_id}`;
