@@ -59,6 +59,12 @@ logs/
 pgdata/
 redisdata/
 
-# Local deliverables (report/presentation) — not published
-docs/
+# docs: only presentation, report and architecture.png are published
+docs/*
+!docs/architecture.png
+!docs/presentation.pdf
+!docs/presentation.pptx
+!docs/report.pdf
+docs/_build/
+docs/figures/
 

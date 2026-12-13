@@ -25,7 +25,7 @@
 | Инференс p95 | < 50 мс | 18 мс (модель), 22 мс (API в Docker с Redis) |
 | Январь 2026 (out-of-time) | — | 5 из 5 отказов, FPR 0.044 |
 
-Финальная модель — **Random Forest после HPO** (порог 0.0011). Сравнивались логистическая регрессия (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Карточка модели — [models/model_card.md](models/model_card.md); аналитические SQL — [sql/queries.sql](sql/queries.sql). Артефакты обучения уже лежат в `models/` — переобучение для запуска API не обязательно.
+Финальная модель — **Random Forest после HPO** (порог 0.0011). Сравнивались логистическая регрессия (baseline), LightGBM и MLP. Порог выбран по out-of-fold предсказаниям train: Recall ≥ 0.85 и FPR < 0.15 на худшем фолде, затем минимум стоимости ошибок (FN:FP = 10:1). Карточка модели — [models/model_card.md](models/model_card.md); аналитические SQL — [sql/queries.sql](sql/queries.sql). Отчёт, презентация и схема архитектуры — в [docs/](docs/). Артефакты обучения уже лежат в `models/` — переобучение для запуска API не обязательно.
 
 **Данные синтетические.** Публичного размеченного датасета отказов коммутаторов нет. Генератор `src/data/simulator.py` моделирует 500 площадок и 588 устройств за 2025 – январь 2026. Он использует реальную погоду Москвы (Open-Meteo) и характеристики моделей с сайтов производителей. Механизмы отказа: БП, перегрев, грозовой пробой, деградация SFP и внезапные отказы. Сырые файлы получают дефекты реального поллера: дубли, пропуски, глюки датчиков, разнобой написаний.
 
@@ -36,6 +36,7 @@ network-predictive-maintenance/
 ├── api/            FastAPI: схемы Pydantic, прогноз, топ риска парка, мониторинг
 ├── data/           raw (генерируется, не в git), reference (снимки даташитов и погоды), samples (10 устройств), processed
 ├── deployment/     Dockerfile, docker-compose.yml
+├── docs/           report.pdf · presentation.pdf/.pptx · architecture.png
 ├── models/         final_model.joblib, baseline_model.joblib, профили, метрики, model_card.md
 ├── notebooks/      01 данные и EDA · 02 baseline · 03 эксперименты и HPO · 04 финальная модель и мониторинг
 ├── scripts/        materialize_online.py · build_notebooks.py
